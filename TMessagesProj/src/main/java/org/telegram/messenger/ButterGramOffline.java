@@ -18,6 +18,7 @@ import org.telegram.tgnet.tl.TL_update;
 import org.telegram.ui.Stars.StarsController;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.util.ArrayList;
 import java.util.Random;
@@ -72,6 +73,7 @@ public class ButterGramOffline {
         } catch (Exception e) {
             FileLog.e(e);
         }
+        loadCatalog();
     }
 
     private static synchronized void save() {
@@ -161,6 +163,15 @@ public class ButterGramOffline {
         u.premium = prefs().getBoolean("premium", false);
         u.scam = prefs().getBoolean("scam", false);
         u.fake = prefs().getBoolean("fake", false);
+        final String un = prefs().getString("username", "");
+        if (!un.isEmpty()) {
+            u.username = un;
+        }
+        final String ln = prefs().getString("lastname", "");
+        if (!ln.isEmpty()) {
+            u.last_name = ln;
+        }
+        u.bot_verification_icon = prefs().getLong("badge", 0);
         final TLRPC.TL_userStatusOnline st = new TLRPC.TL_userStatusOnline();
         st.expires = now() + 3600;
         u.status = st;
@@ -371,6 +382,41 @@ public class ButterGramOffline {
             r.count = records.size();
             return r;
         }
+        if (req instanceof TLRPC.TL_upload_saveFilePart) {
+            final TLRPC.TL_upload_saveFilePart q = (TLRPC.TL_upload_saveFilePart) req;
+            savePart(q.file_id, q.file_part, q.bytes);
+            return new TLRPC.TL_boolTrue();
+        }
+        if (req instanceof TLRPC.TL_upload_saveBigFilePart) {
+            final TLRPC.TL_upload_saveBigFilePart q = (TLRPC.TL_upload_saveBigFilePart) req;
+            savePart(q.file_id, q.file_part, q.bytes);
+            return new TLRPC.TL_boolTrue();
+        }
+        if (req instanceof TLRPC.TL_messages_sendMedia) {
+            final TLRPC.TL_messages_sendMedia q = (TLRPC.TL_messages_sendMedia) req;
+            final TLRPC.InputFile inf = q.media == null ? null : q.media.file;
+            final String fname = inf == null || inf.name == null ? "file" : inf.name;
+            final File got = inf == null ? null : assemble(inf.id, inf.parts, fname);
+            final Rec mine = add(true, "\uD83D\uDCCE " + fname);
+            final TL_update.TL_updateMessageID uid = new TL_update.TL_updateMessageID();
+            uid.id = mine.id;
+            uid.random_id = q.random_id;
+            final TL_update.TL_updateNewMessage un = new TL_update.TL_updateNewMessage();
+            un.message = build(mine, false);
+            un.pts = MessagesStorage.getInstance(account).getLastPtsValue() + 1;
+            un.pts_count = 1;
+            final TLRPC.TL_updates upd = new TLRPC.TL_updates();
+            upd.updates.add(uid);
+            upd.updates.add(un);
+            upd.users.add(bot());
+            upd.users.add(self(account));
+            upd.date = now();
+            upd.seq = 0;
+            if (got != null) {
+                handleFile(account, got, fname);
+            }
+            return upd;
+        }
         if (req instanceof TLRPC.TL_messages_sendMessage) {
             final TLRPC.TL_messages_sendMessage q = (TLRPC.TL_messages_sendMessage) req;
             final Rec mine = add(true, q.message == null ? "" : q.message);
@@ -409,10 +455,19 @@ public class ButterGramOffline {
             final TLRPC.User u = isBot ? bot() : self(account);
             f.id = u.id;
             f.user = u;
-            f.about = isBot ? "Локальный бот ButterGram: /help" : "";
+            f.about = isBot ? "Локальный бот ButterGram: /help" : prefs().getString("about", "");
+            final Badge activeBadge = isBot ? null : badgeById(prefs().getLong("badge", 0));
+            if (activeBadge != null) {
+                final org.telegram.tgnet.tl.TL_bots.BotVerification bv = new org.telegram.tgnet.tl.TL_bots.BotVerification();
+                bv.bot_id = BOT_ID;
+                bv.icon = activeBadge.id;
+                bv.description = new TLRPC.TL_textWithEntities();
+                bv.description.text = activeBadge.desc;
+                f.bot_verification = bv;
+            }
             f.notify_settings = new TLRPC.TL_peerNotifySettings();
             f.settings = new TLRPC.TL_peerSettings();
-            f.stargifts_count = isBot ? 0 : gifts.size();
+            f.stargifts_count = isBot ? 0 : myGifts.size();
             r.full_user = f;
             r.users.add(u);
             return r;
@@ -425,10 +480,110 @@ public class ButterGramOffline {
             r.users.add(bot());
             return r;
         }
+        if (req instanceof TL_stars.getStarGifts) {
+            final TL_stars.TL_starGifts r = new TL_stars.TL_starGifts();
+            r.hash = now();
+            for (Def d : defs) {
+                r.gifts.add(starGiftOf(account, d));
+            }
+            r.users.add(bot());
+            r.users.add(self(account));
+            return r;
+        }
+        if (req instanceof TLRPC.TL_payments_getPaymentForm) {
+            final TLRPC.InputInvoice inv = ((TLRPC.TL_payments_getPaymentForm) req).invoice;
+            if (!(inv instanceof TLRPC.TL_inputInvoiceStarGift)) {
+                return null;
+            }
+            final Def d = defById(((TLRPC.TL_inputInvoiceStarGift) inv).gift_id);
+            if (d == null) {
+                throw new IllegalStateException("ERR:STARGIFT_INVALID");
+            }
+            final TLRPC.TL_payments_paymentFormStarGift form = new TLRPC.TL_payments_paymentFormStarGift();
+            form.form_id = 4000000000L + random.nextInt(1000000000);
+            form.invoice = new TLRPC.TL_invoice();
+            form.invoice.currency = "XTR";
+            final TLRPC.TL_labeledPrice lp = new TLRPC.TL_labeledPrice();
+            lp.label = d.title;
+            lp.amount = d.price;
+            form.invoice.prices.add(lp);
+            return form;
+        }
+        if (req instanceof TL_stars.TL_payments_sendStarsForm) {
+            final TLRPC.InputInvoice inv = ((TL_stars.TL_payments_sendStarsForm) req).invoice;
+            if (!(inv instanceof TLRPC.TL_inputInvoiceStarGift)) {
+                return null;
+            }
+            final TLRPC.TL_inputInvoiceStarGift ig = (TLRPC.TL_inputInvoiceStarGift) inv;
+            final Def d = defById(ig.gift_id);
+            if (d == null) {
+                throw new IllegalStateException("ERR:STARGIFT_INVALID");
+            }
+            if (d.supply > 0 && d.sold >= d.supply) {
+                throw new IllegalStateException("ERR:STARGIFT_USAGE_LIMITED");
+            }
+            final long bal = prefs().getLong("stars", 100000L);
+            if (bal < d.price) {
+                throw new IllegalStateException("ERR:BALANCE_TOO_LOW");
+            }
+            prefs().edit().putLong("stars", bal - d.price).apply();
+            d.sold++;
+            saveDefs();
+            if (isSelfPeer(ig.peer)) {
+                addMyGift(account, d, ig.include_upgrade, false);
+            }
+            botSay(account, "Куплен подарок " + d.glyph + " " + d.title + " за " + d.price + " ⭐" + (isSelfPeer(ig.peer) ? " — он в вашем профиле" : ""));
+            final TLRPC.TL_payments_paymentResult pr = new TLRPC.TL_payments_paymentResult();
+            final TLRPC.TL_updates upd = new TLRPC.TL_updates();
+            upd.date = now();
+            upd.seq = 0;
+            pr.updates = upd;
+            return pr;
+        }
+        if (req instanceof TL_stars.TL_payments_getStarsStatus) {
+            if (((TL_stars.TL_payments_getStarsStatus) req).ton) {
+                return null;
+            }
+            final TL_stars.TL_payments_starsStatus r = new TL_stars.TL_payments_starsStatus();
+            r.balance = TL_stars.StarsAmount.ofStars(prefs().getLong("stars", 100000L));
+            return r;
+        }
+        if (req instanceof TLRPC.TL_messages_getCustomEmojiDocuments) {
+            final org.telegram.tgnet.Vector<TLRPC.Document> v = new org.telegram.tgnet.Vector<>(TLRPC.Document::TLdeserialize);
+            for (Long id : ((TLRPC.TL_messages_getCustomEmojiDocuments) req).document_id) {
+                v.objects.add(emojiDoc(account, id));
+            }
+            return v;
+        }
+        if (req instanceof org.telegram.tgnet.tl.TL_account.updateProfile) {
+            final org.telegram.tgnet.tl.TL_account.updateProfile q = (org.telegram.tgnet.tl.TL_account.updateProfile) req;
+            final SharedPreferences.Editor ed = prefs().edit();
+            if (q.first_name != null) {
+                ed.putString("name", q.first_name);
+                self(account).first_name = q.first_name;
+            }
+            if (q.last_name != null) {
+                ed.putString("lastname", q.last_name);
+                self(account).last_name = q.last_name.isEmpty() ? null : q.last_name;
+            }
+            if (q.about != null) {
+                ed.putString("about", q.about);
+            }
+            ed.apply();
+            applySelf(account);
+            return self(account);
+        }
+        if (req instanceof org.telegram.tgnet.tl.TL_account.updateUsername) {
+            final String nu = ((org.telegram.tgnet.tl.TL_account.updateUsername) req).username;
+            prefs().edit().putString("username", nu == null ? "" : nu).apply();
+            self(account).username = nu == null || nu.isEmpty() ? null : nu;
+            applySelf(account);
+            return self(account);
+        }
         if (req instanceof TL_stars.getSavedStarGifts) {
             final TL_stars.TL_payments_savedStarGifts r = new TL_stars.TL_payments_savedStarGifts();
             if (isSelfPeer(((TL_stars.getSavedStarGifts) req).peer)) {
-                r.gifts.addAll(gifts);
+                r.gifts.addAll(savedGifts(account));
             }
             r.count = r.gifts.size();
             r.users.add(self(account));
@@ -442,10 +597,479 @@ public class ButterGramOffline {
             case "setBotCommands":
             case "reorderPinnedDialogs":
             case "saveDraft":
-            case "getStarsStatus":
+            case "checkUsername":
+            case "saveStarGift":
+            case "toggleStarGiftsPinnedToTop":
                 return new TLRPC.TL_boolTrue();
         }
         return null;
+    }
+
+
+    // ---------------------------------------------------------------- catalog (gifts, badges)
+
+    private static final class Def {
+        long id;
+        String title = "";
+        int supply;
+        int sold;
+        long price = 50;
+        String issuer = "";
+        String glyph = "🎁";
+        String file = "";
+    }
+
+    private static final class MyGift {
+        long uid;
+        long def;
+        int num;
+        boolean unique;
+        boolean pinned;
+        int date;
+        int bd;
+    }
+
+    private static final class Badge {
+        long id;
+        String title = "";
+        String desc = "";
+        String glyph = "✅";
+        String file = "";
+    }
+
+    private static final ArrayList<Def> defs = new ArrayList<>();
+    private static final ArrayList<MyGift> myGifts = new ArrayList<>();
+    private static final ArrayList<Badge> badges = new ArrayList<>();
+
+    private static final int[][] BACKDROPS = {
+            {0xE8B16B, 0xB5702E, 0xFFE2B0},
+            {0xFF6B81, 0xB3203A, 0xFFC2CC},
+            {0x6EC1FF, 0x2A6FB8, 0xCDEBFF},
+            {0x56E0D2, 0x138A86, 0xC6FFF8},
+            {0x8DDB6E, 0x3C8A28, 0xE0FFD0},
+            {0xFFD45E, 0xB38612, 0xFFF1BF},
+            {0xB59CFF, 0x5A3FB8, 0xE6DCFF},
+            {0xFFA8D5, 0xC4488F, 0xFFE0F1},
+    };
+
+    private static final String[][] SEED = {
+            {"bear", "🧸", "Plush Bear", "25"},
+            {"rose", "🌹", "Red Rose", "25"},
+            {"cake", "🎂", "Sweet Cake", "50"},
+            {"rocket", "🚀", "Rocket", "50"},
+            {"diamond", "💎", "Diamond", "100"},
+            {"frog", "🐸", "Pepe", "100"},
+            {"crown", "👑", "Crown", "100"},
+            {"ghost", "👻", "Ghost", "50"},
+    };
+
+    private static File dir() {
+        final File d = new File(ApplicationLoader.applicationContext.getFilesDir(), "offline");
+        d.mkdirs();
+        return d;
+    }
+
+    private static void loadCatalog() {
+        try {
+            final String ds = prefs().getString("defs", null);
+            if (ds == null) {
+                long id = 7100000000L;
+                for (String[] sd : SEED) {
+                    final Def d = new Def();
+                    d.id = id++;
+                    d.title = sd[2];
+                    d.glyph = sd[1];
+                    d.price = Long.parseLong(sd[3]);
+                    defs.add(d);
+                }
+                saveDefs();
+            } else {
+                final JSONArray arr = new JSONArray(ds);
+                for (int i = 0; i < arr.length(); i++) {
+                    final JSONObject o = arr.getJSONObject(i);
+                    final Def d = new Def();
+                    d.id = o.getLong("id");
+                    d.title = o.getString("title");
+                    d.supply = o.getInt("supply");
+                    d.sold = o.getInt("sold");
+                    d.price = o.getLong("price");
+                    d.issuer = o.optString("issuer", "");
+                    d.glyph = o.optString("glyph", "🎁");
+                    d.file = o.optString("file", "");
+                    defs.add(d);
+                }
+            }
+            final JSONArray ma = new JSONArray(prefs().getString("mygifts", "[]"));
+            for (int i = 0; i < ma.length(); i++) {
+                final JSONObject o = ma.getJSONObject(i);
+                final MyGift m = new MyGift();
+                m.uid = o.getLong("uid");
+                m.def = o.getLong("def");
+                m.num = o.getInt("num");
+                m.unique = o.getBoolean("unique");
+                m.pinned = o.getBoolean("pinned");
+                m.date = o.getInt("date");
+                m.bd = o.getInt("bd");
+                myGifts.add(m);
+            }
+            final JSONArray ba = new JSONArray(prefs().getString("badges", "[]"));
+            for (int i = 0; i < ba.length(); i++) {
+                final JSONObject o = ba.getJSONObject(i);
+                final Badge b = new Badge();
+                b.id = o.getLong("id");
+                b.title = o.getString("title");
+                b.desc = o.optString("desc", "");
+                b.glyph = o.optString("glyph", "✅");
+                b.file = o.optString("file", "");
+                badges.add(b);
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static void saveDefs() {
+        try {
+            final JSONArray arr = new JSONArray();
+            for (Def d : defs) {
+                final JSONObject o = new JSONObject();
+                o.put("id", d.id);
+                o.put("title", d.title);
+                o.put("supply", d.supply);
+                o.put("sold", d.sold);
+                o.put("price", d.price);
+                o.put("issuer", d.issuer);
+                o.put("glyph", d.glyph);
+                o.put("file", d.file);
+                arr.put(o);
+            }
+            prefs().edit().putString("defs", arr.toString()).apply();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static void saveMyGifts() {
+        try {
+            final JSONArray arr = new JSONArray();
+            for (MyGift m : myGifts) {
+                final JSONObject o = new JSONObject();
+                o.put("uid", m.uid);
+                o.put("def", m.def);
+                o.put("num", m.num);
+                o.put("unique", m.unique);
+                o.put("pinned", m.pinned);
+                o.put("date", m.date);
+                o.put("bd", m.bd);
+                arr.put(o);
+            }
+            prefs().edit().putString("mygifts", arr.toString()).apply();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static void saveBadges() {
+        try {
+            final JSONArray arr = new JSONArray();
+            for (Badge b : badges) {
+                final JSONObject o = new JSONObject();
+                o.put("id", b.id);
+                o.put("title", b.title);
+                o.put("desc", b.desc);
+                o.put("glyph", b.glyph);
+                o.put("file", b.file);
+                arr.put(o);
+            }
+            prefs().edit().putString("badges", arr.toString()).apply();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static Def defById(long id) {
+        for (Def d : defs) {
+            if (d.id == id) return d;
+        }
+        return null;
+    }
+
+    private static Def defByName(String name) {
+        if (name == null) return null;
+        final String n = name.trim();
+        for (Def d : defs) {
+            if (d.title.equalsIgnoreCase(n) || String.valueOf(d.id).equals(n)) return d;
+        }
+        return null;
+    }
+
+    private static Badge badgeById(long id) {
+        if (id == 0) return null;
+        for (Badge b : badges) {
+            if (b.id == id) return b;
+        }
+        return null;
+    }
+
+    private static Badge badgeByName(String name) {
+        if (name == null) return null;
+        for (Badge b : badges) {
+            if (b.title.equalsIgnoreCase(name.trim())) return b;
+        }
+        return null;
+    }
+
+    // ---------------------------------------------------------------- documents (stickers, emoji)
+
+    /** A document that lives only in the local cache: a .tgs/.png/.webp file or a rendered emoji. */
+    private static TLRPC.TL_document makeDoc(int account, long id, String glyph, boolean sparkle, String file) {
+        final TLRPC.TL_document d = new TLRPC.TL_document();
+        d.id = id;
+        d.access_hash = 1;
+        d.file_reference = new byte[0];
+        d.date = now();
+        d.dc_id = 2;
+        String ext = "png";
+        d.mime_type = "image/png";
+        File src = null;
+        if (file != null && !file.isEmpty() && new File(file).exists()) {
+            src = new File(file);
+            final String lower = file.toLowerCase();
+            if (lower.endsWith(".tgs")) {
+                ext = "tgs";
+                d.mime_type = "application/x-tgsticker";
+            } else if (lower.endsWith(".webp")) {
+                ext = "webp";
+                d.mime_type = "image/webp";
+            }
+        }
+        final TLRPC.TL_documentAttributeFilename fn = new TLRPC.TL_documentAttributeFilename();
+        fn.file_name = "g" + id + "." + ext;
+        d.attributes.add(fn);
+        if (ext.equals("tgs")) {
+            final TLRPC.TL_documentAttributeSticker st = new TLRPC.TL_documentAttributeSticker();
+            st.alt = glyph;
+            st.stickerset = new TLRPC.TL_inputStickerSetEmpty();
+            d.attributes.add(st);
+        }
+        final TLRPC.TL_documentAttributeImageSize sz = new TLRPC.TL_documentAttributeImageSize();
+        sz.w = 512;
+        sz.h = 512;
+        d.attributes.add(sz);
+        final TLRPC.TL_documentAttributeCustomEmoji ce = new TLRPC.TL_documentAttributeCustomEmoji();
+        ce.alt = glyph;
+        ce.stickerset = new TLRPC.TL_inputStickerSetEmpty();
+        ce.free = true;
+        ce.text_color = sparkle;
+        d.attributes.add(ce);
+        try {
+            final File out = FileLoader.getInstance(account).getPathToAttach(d, true);
+            out.getParentFile().mkdirs();
+            if (!out.exists() || out.length() == 0) {
+                if (src != null) {
+                    try (FileInputStream in = new FileInputStream(src); FileOutputStream os = new FileOutputStream(out)) {
+                        final byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            os.write(buf, 0, n);
+                        }
+                    }
+                } else {
+                    final Bitmap bmp = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888);
+                    final Canvas c = new Canvas(bmp);
+                    final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    p.setTypeface(Typeface.DEFAULT);
+                    p.setTextAlign(Paint.Align.CENTER);
+                    p.setTextSize(sparkle ? 170 : 200);
+                    p.setColor(0xFFFFFFFF);
+                    final Paint.FontMetrics fm = p.getFontMetrics();
+                    c.drawText(sparkle ? "✦" : glyph, 128, 128 - (fm.ascent + fm.descent) / 2f, p);
+                    try (FileOutputStream os = new FileOutputStream(out)) {
+                        bmp.compress(Bitmap.CompressFormat.PNG, 100, os);
+                    }
+                    bmp.recycle();
+                }
+            }
+            d.size = out.length();
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+        return d;
+    }
+
+    private static TLRPC.Document emojiDoc(int account, long id) {
+        for (Def d : defs) {
+            if (d.id == id) return makeDoc(account, d.id, d.glyph, false, d.file);
+            if (patternId(d) == id) return makeDoc(account, id, d.glyph, true, null);
+        }
+        for (Badge b : badges) {
+            if (b.id == id) return makeDoc(account, b.id, b.glyph, false, b.file);
+        }
+        return makeDoc(account, id, "⭐", false, null);
+    }
+
+    private static long patternId(Def d) {
+        return d.id + 3000000000L;
+    }
+
+    // ---------------------------------------------------------------- gifts
+
+    private static TL_stars.TL_starGift starGiftOf(int account, Def d) {
+        final TL_stars.TL_starGift g = new TL_stars.TL_starGift();
+        g.id = d.id;
+        g.title = d.title;
+        g.sticker = makeDoc(account, d.id, d.glyph, false, d.file);
+        g.stars = d.price;
+        g.convert_stars = Math.max(1, d.price * 8 / 10);
+        if (d.supply > 0) {
+            g.limited = true;
+            g.availability_total = d.supply;
+            g.availability_remains = Math.max(0, d.supply - d.sold);
+            g.sold_out = d.sold >= d.supply;
+            g.first_sale_date = now() - 86400;
+        }
+        if ("bot".equals(d.issuer)) {
+            g.released_by = peer(BOT_ID);
+        } else if ("me".equals(d.issuer)) {
+            g.released_by = peer(selfId());
+        }
+        return g;
+    }
+
+    private static TL_stars.TL_starGiftUnique uniqueOf(int account, Def d, MyGift m) {
+        final TL_stars.TL_starGiftUnique g = new TL_stars.TL_starGiftUnique();
+        g.id = m.uid;
+        g.gift_id = d.id;
+        g.title = d.title;
+        g.num = m.num;
+        g.slug = d.title.replace(" ", "") + "-" + m.num;
+        g.owner_id = peer(selfId());
+        g.availability_issued = Math.max(m.num, d.sold);
+        g.availability_total = d.supply > 0 ? d.supply : 100000;
+        if ("bot".equals(d.issuer)) {
+            g.released_by = peer(BOT_ID);
+        } else if ("me".equals(d.issuer)) {
+            g.released_by = peer(selfId());
+        }
+
+        final TL_stars.starGiftAttributeModel model = new TL_stars.starGiftAttributeModel();
+        model.name = d.title;
+        model.document = makeDoc(account, d.id, d.glyph, false, d.file);
+        g.attributes.add(model);
+
+        final TL_stars.starGiftAttributePattern pat = new TL_stars.starGiftAttributePattern();
+        pat.name = "Sparkles";
+        pat.document = makeDoc(account, patternId(d), d.glyph, true, null);
+        g.attributes.add(pat);
+
+        final int[] c = BACKDROPS[Math.abs(m.bd) % BACKDROPS.length];
+        final TL_stars.starGiftAttributeBackdrop bd = new TL_stars.starGiftAttributeBackdrop();
+        bd.name = "Backdrop " + (Math.abs(m.bd) % BACKDROPS.length + 1);
+        bd.backdrop_id = Math.abs(m.bd) % BACKDROPS.length;
+        bd.center_color = c[0];
+        bd.edge_color = c[1];
+        bd.pattern_color = c[2];
+        bd.text_color = 0xFFFFFF;
+        g.attributes.add(bd);
+        return g;
+    }
+
+    private static ArrayList<TL_stars.SavedStarGift> savedGifts(int account) {
+        final ArrayList<TL_stars.SavedStarGift> out = new ArrayList<>();
+        for (MyGift m : myGifts) {
+            final Def d = defById(m.def);
+            if (d == null) continue;
+            final TL_stars.TL_savedStarGift s = new TL_stars.TL_savedStarGift();
+            s.date = m.date;
+            s.saved_id = m.uid;
+            s.from_id = peer(BOT_ID);
+            if (m.unique) {
+                s.gift = uniqueOf(account, d, m);
+                s.pinned_to_top = m.pinned;
+                s.gift_num = m.num;
+            } else {
+                s.gift = starGiftOf(account, d);
+                s.convert_stars = Math.max(1, d.price * 8 / 10);
+            }
+            out.add(s);
+        }
+        return out;
+    }
+
+    private static void addMyGift(int account, Def d, boolean unique, boolean pinned) {
+        final MyGift m = new MyGift();
+        m.uid = 6000000000000L + (random.nextLong() & 0xffffffffL);
+        m.def = d.id;
+        m.num = Math.max(1, d.sold);
+        m.unique = unique;
+        m.pinned = pinned || unique;
+        m.date = now();
+        m.bd = random.nextInt(BACKDROPS.length);
+        myGifts.add(m);
+        saveMyGifts();
+        refreshGifts(account);
+    }
+
+    private static void refreshGifts(int account) {
+        AndroidUtilities.runOnUIThread(() -> {
+            try {
+                StarsController.getInstance(account).invalidateProfileGifts(selfId());
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------- uploaded files
+
+    private static File partsDir(long fileId) {
+        final File d = new File(ApplicationLoader.applicationContext.getCacheDir(), "offline_up/" + fileId);
+        d.mkdirs();
+        return d;
+    }
+
+    private static void savePart(long fileId, int part, org.telegram.tgnet.NativeByteBuffer bytes) {
+        if (bytes == null) {
+            return;
+        }
+        try {
+            final int pos = bytes.position();
+            bytes.rewind();
+            final byte[] data = new byte[bytes.limit()];
+            bytes.readBytes(data, false);
+            bytes.position(pos);
+            try (FileOutputStream os = new FileOutputStream(new File(partsDir(fileId), "p" + part))) {
+                os.write(data);
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    private static File assemble(long fileId, int parts, String name) {
+        try {
+            final File out = new File(dir(), "up_" + fileId + "_" + name.replaceAll("[^A-Za-z0-9._-]", "_"));
+            try (FileOutputStream os = new FileOutputStream(out)) {
+                for (int i = 0; i < parts; i++) {
+                    final File pf = new File(partsDir(fileId), "p" + i);
+                    if (!pf.exists()) {
+                        continue;
+                    }
+                    try (FileInputStream in = new FileInputStream(pf)) {
+                        final byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            os.write(buf, 0, n);
+                        }
+                    }
+                    pf.delete();
+                }
+            }
+            return out;
+        } catch (Throwable t) {
+            FileLog.e(t);
+            return null;
+        }
     }
 
     // ---------------------------------------------------------------- bot
@@ -465,15 +1089,27 @@ public class ButterGramOffline {
     }
 
     private static final String HELP =
-            "Команды ButterBot:\n"
-                    + "/verify — галочка верификации вкл/выкл\n"
-                    + "/premium — премиум вкл/выкл\n"
-                    + "/scam — метка «scam» вкл/выкл\n"
-                    + "/fake — метка «fake» вкл/выкл\n"
-                    + "/name Имя — сменить имя\n"
-                    + "/gift [название] — выдать уникальный подарок (/gifts — список)\n"
-                    + "/gifts — список подарков\n"
-                    + "/clear — убрать все подарки";
+            "ButterBot — локальная песочница. Команды:\n\n"
+                    + "ПОДАРКИ\n"
+                    + "/newgift Название | тираж | цена | эмодзи | издатель — новый подарок в магазин. Тираж 0 = без лимита, издатель: me, bot или пусто. Потом пришлите .tgs файлом или /skip\n"
+                    + "/gifts — подарки в магазине\n"
+                    + "/delgift Название — убрать из магазина\n"
+                    + "/mint Название — выдать себе уникальный подарок (закрепится в профиле)\n"
+                    + "/clear — убрать все свои подарки\n"
+                    + "/stars N — баланс звёзд\n\n"
+                    + "ВЕРИФИКАЦИЯ\n"
+                    + "/verify — синяя галочка вкл/выкл\n"
+                    + "/newbadge Название | описание | эмодзи — своя верификация вроде Major или Hold. Потом пришлите .tgs/png иконкой или /skip\n"
+                    + "/badge Название — показать в профиле, /badge off — убрать\n"
+                    + "/badges — список, /delbadge Название\n\n"
+                    + "ПРОФИЛЬ\n"
+                    + "/name Имя | Фамилия, /username ник, /about текст\n"
+                    + "/premium, /scam, /fake — метки вкл/выкл\n"
+                    + "Имя, фамилию и описание можно менять и в обычных настройках профиля.";
+
+    private static String pendingKind = "";
+    private static Def pendingDef;
+    private static Badge pendingBadge;
 
     private static void handleCommand(int account, String text) {
         if (text == null) {
@@ -487,7 +1123,6 @@ public class ButterGramOffline {
         final String[] parts = t.split("\\s+", 2);
         final String cmd = parts[0].toLowerCase();
         final String arg = parts.length > 1 ? parts[1].trim() : "";
-        final SharedPreferences.Editor ed = prefs().edit();
         switch (cmd) {
             case "/start":
             case "/help":
@@ -498,11 +1133,10 @@ public class ButterGramOffline {
             case "/scam":
             case "/fake": {
                 final String key = cmd.substring(1);
-                final boolean v = !prefs().getBoolean(key, false);
-                ed.putBoolean(key, v).apply();
+                final boolean v = !prefs().getBoolean(key.equals("verify") ? "verified" : key, false);
+                prefs().edit().putBoolean(key.equals("verify") ? "verified" : key, v).apply();
                 final TLRPC.TL_user u = self(account);
                 if (key.equals("verify")) {
-                    prefs().edit().putBoolean("verified", v).apply();
                     u.verified = v;
                 } else if (key.equals("premium")) {
                     u.premium = v;
@@ -517,169 +1151,252 @@ public class ButterGramOffline {
             }
             case "/name": {
                 if (arg.isEmpty()) {
-                    botSay(account, "Использование: /name Имя");
+                    botSay(account, "Использование: /name Имя | Фамилия");
+                    break;
+                }
+                final String[] nn = arg.split("\\|", 2);
+                prefs().edit().putString("name", nn[0].trim()).putString("lastname", nn.length > 1 ? nn[1].trim() : "").apply();
+                final TLRPC.TL_user u = self(account);
+                u.first_name = nn[0].trim();
+                u.last_name = nn.length > 1 && !nn[1].trim().isEmpty() ? nn[1].trim() : null;
+                applySelf(account);
+                botSay(account, "Имя изменено");
+                break;
+            }
+            case "/username": {
+                final String un = arg.replace("@", "").trim();
+                prefs().edit().putString("username", un).apply();
+                self(account).username = un.isEmpty() ? null : un;
+                applySelf(account);
+                botSay(account, un.isEmpty() ? "Username убран" : "Username: @" + un);
+                break;
+            }
+            case "/about":
+                prefs().edit().putString("about", arg).apply();
+                botSay(account, "Описание обновлено");
+                break;
+            case "/stars": {
+                try {
+                    prefs().edit().putLong("stars", Long.parseLong(arg.replaceAll("[^0-9]", ""))).apply();
+                    botSay(account, "Баланс: " + prefs().getLong("stars", 0) + " ⭐ (откройте раздел звёзд заново, чтобы он обновился)");
+                } catch (Exception e) {
+                    botSay(account, "Использование: /stars 5000");
+                }
+                break;
+            }
+            case "/newgift": {
+                final String[] a = arg.split("\\|");
+                if (a.length < 3) {
+                    botSay(account, "Использование: /newgift Название | тираж | цена | эмодзи | издатель\nПример: /newgift Hold Bear | 1000 | 250 | 🐻 | me");
+                    break;
+                }
+                try {
+                    final Def d = new Def();
+                    d.id = 7200000000L + prefs().getInt("def_counter", 0);
+                    prefs().edit().putInt("def_counter", prefs().getInt("def_counter", 0) + 1).apply();
+                    d.title = a[0].trim();
+                    d.supply = Integer.parseInt(a[1].trim());
+                    d.price = Long.parseLong(a[2].trim());
+                    if (a.length > 3 && !a[3].trim().isEmpty()) {
+                        d.glyph = a[3].trim();
+                    }
+                    if (a.length > 4) {
+                        d.issuer = a[4].trim().toLowerCase();
+                    }
+                    pendingKind = "gift";
+                    pendingDef = d;
+                    botSay(account, "Подарок «" + d.title + "» почти готов. Пришлите .tgs файлом (как документ), чтобы у него была анимация, или напишите /skip, чтобы использовать эмодзи " + d.glyph);
+                } catch (Exception e) {
+                    botSay(account, "Тираж и цена должны быть числами. Пример: /newgift Hold Bear | 1000 | 250 | 🐻 | me");
+                }
+                break;
+            }
+            case "/skip": {
+                if (pendingKind.equals("gift") && pendingDef != null) {
+                    finishGift(account, "");
+                } else if (pendingKind.equals("badge") && pendingBadge != null) {
+                    finishBadge(account, "");
                 } else {
-                    ed.putString("name", arg).apply();
-                    self(account).first_name = arg;
-                    applySelf(account);
-                    botSay(account, "Имя изменено");
+                    botSay(account, "Пропускать нечего");
                 }
                 break;
             }
             case "/gifts": {
-                final StringBuilder sb = new StringBuilder("Подарки:");
-                for (Catalog c : CATALOG) {
-                    sb.append("\n").append(c.glyph).append(" ").append(c.key);
+                final StringBuilder sb = new StringBuilder("Магазин подарков:");
+                for (Def d : defs) {
+                    sb.append("\n").append(d.glyph).append(" ").append(d.title).append(" — ").append(d.price).append(" ⭐");
+                    if (d.supply > 0) {
+                        sb.append(", ").append(d.sold).append("/").append(d.supply);
+                    }
                 }
-                sb.append("\n\nПример: /gift bear");
+                sb.append("\n\nКупить можно в обычном окне подарков. /mint Название — выдать уникальный.");
                 botSay(account, sb.toString());
                 break;
             }
-            case "/gift": {
-                Catalog pick = null;
-                for (Catalog c : CATALOG) {
-                    if (arg.isEmpty() ? false : c.key.equalsIgnoreCase(arg)) {
-                        pick = c;
-                    }
+            case "/delgift": {
+                final Def d = defByName(arg);
+                if (d == null) {
+                    botSay(account, "Такого подарка нет");
+                } else {
+                    defs.remove(d);
+                    saveDefs();
+                    botSay(account, "Подарок «" + d.title + "» убран из магазина");
                 }
-                if (pick == null) {
-                    pick = CATALOG[random.nextInt(CATALOG.length)];
+                break;
+            }
+            case "/gift":
+            case "/mint": {
+                Def d = defByName(arg);
+                if (d == null) {
+                    d = defs.isEmpty() ? null : defs.get(random.nextInt(defs.size()));
                 }
-                giveGift(account, pick);
-                botSay(account, "Выдан подарок " + pick.glyph + " " + pick.title + " #" + gifts.size() + ". Закреплён в профиле.");
+                if (d == null) {
+                    botSay(account, "В магазине пока пусто. /newgift");
+                    break;
+                }
+                d.sold++;
+                saveDefs();
+                addMyGift(account, d, true, true);
+                botSay(account, "Выдан уникальный подарок " + d.glyph + " " + d.title + " #" + d.sold + ". Закреплён в профиле.");
                 break;
             }
             case "/clear":
-                gifts.clear();
+                myGifts.clear();
+                saveMyGifts();
                 refreshGifts(account);
                 botSay(account, "Подарки удалены");
                 break;
+            case "/newbadge": {
+                final String[] a = arg.split("\\|");
+                if (a[0].trim().isEmpty()) {
+                    botSay(account, "Использование: /newbadge Название | описание | эмодзи\nПример: /newbadge Major | Подтверждено Major | 🔥");
+                    break;
+                }
+                final Badge b = new Badge();
+                b.id = 7300000000L + prefs().getInt("badge_counter", 0);
+                prefs().edit().putInt("badge_counter", prefs().getInt("badge_counter", 0) + 1).apply();
+                b.title = a[0].trim();
+                b.desc = a.length > 1 ? a[1].trim() : b.title;
+                if (a.length > 2 && !a[2].trim().isEmpty()) {
+                    b.glyph = a[2].trim();
+                }
+                pendingKind = "badge";
+                pendingBadge = b;
+                botSay(account, "Верификация «" + b.title + "». Пришлите иконку файлом (.tgs или .png) или напишите /skip, чтобы использовать эмодзи " + b.glyph);
+                break;
+            }
+            case "/badges": {
+                final StringBuilder sb = new StringBuilder("Верификации:");
+                for (Badge b : badges) {
+                    sb.append("\n").append(b.glyph).append(" ").append(b.title).append(" — ").append(b.desc);
+                }
+                if (badges.isEmpty()) {
+                    sb.append("\nпока нет. /newbadge");
+                }
+                botSay(account, sb.toString());
+                break;
+            }
+            case "/badge": {
+                if (arg.equalsIgnoreCase("off") || arg.isEmpty()) {
+                    prefs().edit().putLong("badge", 0).apply();
+                    self(account).bot_verification_icon = 0;
+                    applySelf(account);
+                    botSay(account, "Верификация убрана");
+                    break;
+                }
+                final Badge b = badgeByName(arg);
+                if (b == null) {
+                    botSay(account, "Такой верификации нет. /badges");
+                    break;
+                }
+                prefs().edit().putLong("badge", b.id).apply();
+                self(account).bot_verification_icon = b.id;
+                applySelf(account);
+                botSay(account, "Верификация «" + b.title + "» показана в профиле");
+                break;
+            }
+            case "/delbadge": {
+                final Badge b = badgeByName(arg);
+                if (b == null) {
+                    botSay(account, "Такой верификации нет");
+                } else {
+                    badges.remove(b);
+                    saveBadges();
+                    if (prefs().getLong("badge", 0) == b.id) {
+                        prefs().edit().putLong("badge", 0).apply();
+                        self(account).bot_verification_icon = 0;
+                        applySelf(account);
+                    }
+                    botSay(account, "Верификация «" + b.title + "» удалена");
+                }
+                break;
+            }
             default:
                 botSay(account, "Неизвестная команда. /help");
         }
     }
 
-    // ---------------------------------------------------------------- gifts
+    private static void finishGift(int account, String file) {
+        final Def d = pendingDef;
+        pendingKind = "";
+        pendingDef = null;
+        if (d == null) {
+            return;
+        }
+        d.file = file;
+        defs.add(d);
+        saveDefs();
+        botSay(account, "Подарок " + d.glyph + " «" + d.title + "» добавлен в магазин: " + d.price + " ⭐"
+                + (d.supply > 0 ? ", тираж " + d.supply : ", без лимита") + (file.isEmpty() ? "" : ", с анимацией")
+                + ". Откройте окно подарков заново, чтобы он появился в списке.");
+    }
 
-    private static final class Catalog {
-        final String key, glyph, title;
-        final int center, edge, pattern;
+    private static void finishBadge(int account, String file) {
+        final Badge b = pendingBadge;
+        pendingKind = "";
+        pendingBadge = null;
+        if (b == null) {
+            return;
+        }
+        b.file = file;
+        badges.add(b);
+        saveBadges();
+        botSay(account, "Верификация «" + b.title + "» создана. /badge " + b.title + " — показать в профиле.");
+    }
 
-        Catalog(String key, String glyph, String title, int center, int edge, int pattern) {
-            this.key = key;
-            this.glyph = glyph;
-            this.title = title;
-            this.center = center;
-            this.edge = edge;
-            this.pattern = pattern;
+    private static void handleFile(int account, File f, String name) {
+        final String lower = name == null ? "" : name.toLowerCase();
+        final boolean ok = lower.endsWith(".tgs") || lower.endsWith(".png") || lower.endsWith(".webp");
+        if (pendingKind.equals("gift") && pendingDef != null) {
+            if (!ok) {
+                botSay(account, "Нужен .tgs, .png или .webp. Или /skip");
+                return;
+            }
+            finishGift(account, copyKeep(f, "gift_" + pendingDef.id, lower));
+        } else if (pendingKind.equals("badge") && pendingBadge != null) {
+            if (!ok) {
+                botSay(account, "Нужен .tgs, .png или .webp. Или /skip");
+                return;
+            }
+            finishBadge(account, copyKeep(f, "badge_" + pendingBadge.id, lower));
+        } else {
+            botSay(account, "Файл получен, но я сейчас ничего не жду. Начните с /newgift или /newbadge");
         }
     }
 
-    private static final Catalog[] CATALOG = {
-            new Catalog("bear", "🧸", "Plush Bear", 0xFFE8B16B, 0xFFB5702E, 0xFFFFE2B0),
-            new Catalog("rose", "🌹", "Red Rose", 0xFFFF6B81, 0xFFB3203A, 0xFFFFC2CC),
-            new Catalog("cake", "🎂", "Sweet Cake", 0xFFFFA8D5, 0xFFC4488F, 0xFFFFE0F1),
-            new Catalog("rocket", "🚀", "Rocket", 0xFF6EC1FF, 0xFF2A6FB8, 0xFFCDEBFF),
-            new Catalog("diamond", "💎", "Diamond", 0xFF56E0D2, 0xFF138A86, 0xFFC6FFF8),
-            new Catalog("frog", "🐸", "Pepe", 0xFF8DDB6E, 0xFF3C8A28, 0xFFE0FFD0),
-            new Catalog("crown", "👑", "Crown", 0xFFFFD45E, 0xFFB38612, 0xFFFFF1BF),
-            new Catalog("ghost", "👻", "Ghost", 0xFFB59CFF, 0xFF5A3FB8, 0xFFE6DCFF),
-    };
-
-    private static final ArrayList<TL_stars.SavedStarGift> gifts = new ArrayList<>();
-
-    private static TLRPC.TL_document makeDoc(int account, String glyph, boolean sparkle) {
-        final TLRPC.TL_document d = new TLRPC.TL_document();
-        d.id = 5000000000000L + random.nextInt(1000000000);
-        d.access_hash = 1;
-        d.file_reference = new byte[0];
-        d.date = now();
-        d.mime_type = "image/png";
-        d.dc_id = 2;
-        final TLRPC.TL_documentAttributeFilename fn = new TLRPC.TL_documentAttributeFilename();
-        fn.file_name = "gift" + d.id + ".png";
-        d.attributes.add(fn);
-        final TLRPC.TL_documentAttributeImageSize sz = new TLRPC.TL_documentAttributeImageSize();
-        sz.w = 256;
-        sz.h = 256;
-        d.attributes.add(sz);
-        final TLRPC.TL_documentAttributeCustomEmoji ce = new TLRPC.TL_documentAttributeCustomEmoji();
-        ce.alt = glyph;
-        ce.stickerset = new TLRPC.TL_inputStickerSetEmpty();
-        ce.free = true;
-        ce.text_color = sparkle;
-        d.attributes.add(ce);
-        try {
-            final Bitmap bmp = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888);
-            final Canvas c = new Canvas(bmp);
-            final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            p.setTypeface(Typeface.DEFAULT);
-            p.setTextAlign(Paint.Align.CENTER);
-            p.setTextSize(sparkle ? 170 : 200);
-            p.setColor(0xFFFFFFFF);
-            final Paint.FontMetrics fm = p.getFontMetrics();
-            c.drawText(sparkle ? "✦" : glyph, 128, 128 - (fm.ascent + fm.descent) / 2f, p);
-            final File f = FileLoader.getInstance(account).getPathToAttach(d, true);
-            f.getParentFile().mkdirs();
-            try (FileOutputStream out = new FileOutputStream(f)) {
-                bmp.compress(Bitmap.CompressFormat.PNG, 100, out);
+    private static String copyKeep(File src, String base, String lowerName) {
+        final String ext = lowerName.endsWith(".tgs") ? ".tgs" : lowerName.endsWith(".webp") ? ".webp" : ".png";
+        final File out = new File(dir(), base + ext);
+        try (FileInputStream in = new FileInputStream(src); FileOutputStream os = new FileOutputStream(out)) {
+            final byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                os.write(buf, 0, n);
             }
-            d.size = f.length();
-            bmp.recycle();
         } catch (Throwable t) {
             FileLog.e(t);
+            return "";
         }
-        return d;
-    }
-
-    private static void giveGift(int account, Catalog c) {
-        final TL_stars.TL_starGiftUnique g = new TL_stars.TL_starGiftUnique();
-        g.id = 6000000000000L + random.nextInt(1000000000);
-        g.gift_id = g.id;
-        g.title = c.title;
-        g.num = gifts.size() + 1;
-        g.slug = c.title.replace(" ", "") + "-" + g.num;
-        g.owner_id = peer(selfId());
-        g.availability_issued = g.num;
-        g.availability_total = 100000;
-
-        final TL_stars.starGiftAttributeModel model = new TL_stars.starGiftAttributeModel();
-        model.name = c.title;
-        model.document = makeDoc(account, c.glyph, false);
-        g.attributes.add(model);
-
-        final TL_stars.starGiftAttributePattern pat = new TL_stars.starGiftAttributePattern();
-        pat.name = "Sparkles";
-        pat.document = makeDoc(account, c.glyph, true);
-        g.attributes.add(pat);
-
-        final TL_stars.starGiftAttributeBackdrop bd = new TL_stars.starGiftAttributeBackdrop();
-        bd.name = "Backdrop";
-        bd.backdrop_id = random.nextInt(1000);
-        bd.center_color = c.center & 0xFFFFFF;
-        bd.edge_color = c.edge & 0xFFFFFF;
-        bd.pattern_color = c.pattern & 0xFFFFFF;
-        bd.text_color = 0xFFFFFF;
-        g.attributes.add(bd);
-
-        final TL_stars.TL_savedStarGift s = new TL_stars.TL_savedStarGift();
-        s.gift = g;
-        s.date = now();
-        s.saved_id = g.id;
-        s.pinned_to_top = true;
-        s.gift_num = g.num;
-        s.from_id = peer(BOT_ID);
-        gifts.add(s);
-        refreshGifts(account);
-    }
-
-    private static void refreshGifts(int account) {
-        AndroidUtilities.runOnUIThread(() -> {
-            try {
-                StarsController.getInstance(account).invalidateProfileGifts(selfId());
-            } catch (Throwable t) {
-                FileLog.e(t);
-            }
-        });
+        return out.getAbsolutePath();
     }
 }
