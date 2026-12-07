@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Gift Studio</title>
+<style>
+:root{--bg:#0f1115;--card:#1a1d24;--line:#2a2f3a;--fg:#eef1f6;--mut:#8b93a4;--acc:#4f9dff;--ok:#3ecf8e;--bad:#ff5d6c}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,sans-serif;padding-bottom:80px}
+header{position:sticky;top:0;z-index:5;background:var(--bg);padding:12px 14px 0;border-bottom:1px solid var(--line)}
+h1{font-size:18px;margin:0 0 8px}
+nav{display:flex;gap:4px;overflow-x:auto;padding-bottom:8px}
+nav button{flex:none;background:none;border:0;color:var(--mut);padding:8px 12px;border-radius:18px;font:inherit}
+nav button.on{background:var(--acc);color:#fff}
+main{padding:14px;max-width:640px;margin:auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:10px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.grow{flex:1;min-width:0}
+label{display:block;color:var(--mut);font-size:12px;margin:8px 0 3px}
+input,textarea{width:100%;background:#12151b;color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit}
+button.b{background:var(--acc);color:#fff;border:0;border-radius:10px;padding:10px 14px;font:inherit}
+button.g{background:#2a2f3a}button.r{background:var(--bad)}button.s{padding:6px 10px;font-size:13px}
+.big{font-size:30px;width:44px;text-align:center}
+.mut{color:var(--mut);font-size:13px}.tag{display:inline-block;background:#2a2f3a;border-radius:8px;padding:2px 7px;font-size:12px;margin-right:4px}
+.sw{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.sw input{width:auto;transform:scale(1.4)}
+pre{white-space:pre-wrap;font-size:12px;color:var(--mut)}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#000c;padding:9px 16px;border-radius:20px;display:none}
+</style></head><body>
+<header><h1>🎁 Gift Studio</h1>
+<nav id="nav"></nav></header>
+<main id="app">Загрузка…</main><div id="toast"></div>
+<script>
+const K=new URLSearchParams(location.search).get('k')||sessionStorage.getItem('k')||'';
+try{sessionStorage.setItem('k',K)}catch(e){}
+let S=null,tab='gifts',edit=null;
+const tabs=[['gifts','Подарки'],['mine','Мои'],['badges','Верификации'],['profile','Профиль'],['coll','Коллекции'],['msg','Сообщения'],['log','Журнал']];
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function toast(t){const e=$('#toast');e.textContent=t;e.style.display='block';setTimeout(()=>e.style.display='none',1800)}
+async function api(p,b,raw,q){
+  const r=await fetch(p+(q?'?'+q:''),{method:'POST',headers:{'X-K':K},body:raw||JSON.stringify(b||{})});
+  const j=await r.json();if(!j.ok&&j.ok!==undefined)toast('Ошибка: '+(j.error||''));return j}
+async function load(){const r=await fetch('/api/state',{method:'POST',headers:{'X-K':K},body:'{}'});S=await r.json();render()}
+function pick(cb){const i=document.createElement('input');i.type='file';i.accept='.tgs,.png,.webp,image/*';i.onchange=()=>i.files[0]&&cb(i.files[0]);i.click()}
+async function upload(kind,id,f){const buf=await f.arrayBuffer();await api('/api/file',0,buf,'kind='+kind+'&id='+id+'&name='+encodeURIComponent(f.name));toast('Файл загружен');load()}
+function render(){
+  $('#nav').innerHTML=tabs.map(t=>`<button class="${t[0]==tab?'on':''}" onclick="tab='${t[0]}';edit=null;render()">${t[1]}</button>`).join('');
+  $('#app').innerHTML=({gifts,mine,badges,profile,coll,msg,log})[tab]();
+}
+function gifts(){
+  if(edit!==null){const g=edit===0?{title:'',supply:100,price:50,issuer:'',glyph:'🎁'}:S.gifts.find(x=>x.id==edit);
+    return `<div class="card"><div class="row"><input id="e_glyph" class="big" value="${esc(g.glyph)}"><div class="grow"><label>Название</label><input id="e_title" value="${esc(g.title)}"></div></div>
+    <div class="row"><div class="grow"><label>Тираж (0 — без лимита)</label><input id="e_supply" type="number" value="${g.supply}"></div><div class="grow"><label>Цена, ⭐</label><input id="e_price" type="number" value="${g.price}"></div></div>
+    <label>Издатель (username, me, bot или пусто)</label><input id="e_issuer" value="${esc(g.issuer)}">
+    <div class="row" style="margin-top:12px"><button class="b" onclick="saveGift(${edit})">Сохранить</button>${edit?`<button class="b g" onclick="pick(f=>upload('gift',${edit},f))">.tgs / картинка</button>`:'<span class="mut">.tgs можно добавить после сохранения</span>'}<button class="b g" onclick="edit=null;render()">Назад</button></div></div>`}
+  return `<button class="b" onclick="edit=0;render()">+ Новый подарок</button><div style="height:10px"></div>`+S.gifts.map(g=>`<div class="card"><div class="row"><div class="big">${esc(g.glyph)}</div><div class="grow"><b>${esc(g.title)}</b> <span class="tag">${g.price} ⭐</span>${g.file?'<span class="tag">файл</span>':''}<div class="mut">${g.supply?g.sold+' / '+g.supply:'без лимита'} ${g.issuer?'· '+esc(g.issuer):''}</div></div></div>
+  <div class="row" style="margin-top:8px"><button class="b s" onclick="give(${g.id},true)">Выдать уник.</button><button class="b s g" onclick="give(${g.id},false)">Обычный</button><button class="b s g" onclick="edit=${g.id};render()">Изменить</button><button class="b s r" onclick="del(${g.id})">✕</button></div></div>`).join('')||'<p class="mut">Пусто</p>'}
+async function saveGift(id){const j=await api('/api/gift/save',{id,glyph:$('#e_glyph').value,title:$('#e_title').value,supply:+$('#e_supply').value,price:+$('#e_price').value,issuer:$('#e_issuer').value});toast('Сохранено');edit=j.id||null;await load()}
+async function give(id,u){const c=+(prompt('Сколько штук?','1')||0);if(!c)return;await api('/api/gift/give',{id,unique:u,count:c});toast('Выдано');load()}
+async function del(id){if(confirm('Убрать из магазина?')){await api('/api/gift/delete',{id});load()}}
+function mine(){return `<button class="b r" onclick="api('/api/gift/clear').then(load)">Очистить все</button><div style="height:10px"></div>`+(S.mine.map(m=>`<div class="card row"><div class="big">${esc(m.glyph)}</div><div class="grow"><b>${esc(m.title)}</b> ${m.unique?`<span class="tag">№${m.num}</span>`:''}</div></div>`).join('')||'<p class="mut">Подарков нет</p>')}
+function badges(){
+  if(edit!==null){const b=edit===0?{title:'',desc:'',glyph:'✅'}:S.badges.find(x=>x.id==edit);
+    return `<div class="card"><div class="row"><input id="b_glyph" class="big" value="${esc(b.glyph)}"><div class="grow"><label>Название</label><input id="b_title" value="${esc(b.title)}"></div></div><label>Описание (в профиле)</label><textarea id="b_desc">${esc(b.desc)}</textarea>
+    <div class="row" style="margin-top:12px"><button class="b" onclick="saveBadge(${edit})">Сохранить</button>${edit?`<button class="b g" onclick="pick(f=>upload('badge',${edit},f))">Иконка .tgs/png</button>`:''}<button class="b g" onclick="edit=null;render()">Назад</button></div></div>`}
+  const cur=S.profile.badge;
+  return `<button class="b" onclick="edit=0;render()">+ Новая верификация</button><div style="height:10px"></div>`+S.badges.map(b=>`<div class="card"><div class="row"><div class="big">${esc(b.glyph)}</div><div class="grow"><b>${esc(b.title)}</b> ${b.id==cur?'<span class="tag">активна</span>':''}${b.file?'<span class="tag">файл</span>':''}<div class="mut">${esc(b.desc)}</div></div></div>
+  <div class="row" style="margin-top:8px"><button class="b s" onclick="setBadge(${b.id==cur?0:b.id})">${b.id==cur?'Снять':'Показать'}</button><button class="b s g" onclick="edit=${b.id};render()">Изменить</button><button class="b s r" onclick="delBadge(${b.id})">✕</button></div></div>`).join('')}
+async function saveBadge(id){const j=await api('/api/badge/save',{id,glyph:$('#b_glyph').value,title:$('#b_title').value,desc:$('#b_desc').value});toast('Сохранено');edit=j.id||null;await load()}
+async function setBadge(id){await api('/api/badge/set',{id});toast('Готово');load()}
+async function delBadge(id){if(confirm('Удалить?')){await api('/api/badge/delete',{id});load()}}
+function profile(){const p=S.profile;const sw=(k,t)=>`<div class="sw"><span>${t}</span><input type="checkbox" ${p[k]?'checked':''} onchange="api('/api/profile',{${k}:this.checked}).then(load)"></div>`;
+  return `<div class="card"><label>Имя</label><input id="p_name" value="${esc(p.name)}"><label>Фамилия</label><input id="p_last" value="${esc(p.last)}"><label>Username</label><input id="p_username" value="${esc(p.username)}"><label>О себе</label><textarea id="p_about">${esc(p.about)}</textarea><label>Телефон</label><input id="p_phone" value="${esc(p.phone)}"><label>Звёзды</label><input id="p_stars" type="number" value="${p.stars}">
+  <div style="margin-top:12px"><button class="b" onclick="saveProfile()">Сохранить</button></div></div><div class="card">${sw('premium','Premium')}${sw('verified','Синяя галочка (скрывается, пока активна своя верификация)')}${sw('scam','Scam')}${sw('fake','Fake')}</div>`}
+async function saveProfile(){await api('/api/profile',{name:$('#p_name').value,last:$('#p_last').value,username:$('#p_username').value,about:$('#p_about').value,phone:$('#p_phone').value,stars:+$('#p_stars').value});toast('Сохранено');load()}
+function coll(){return `<div class="card"><b>Коллекционные username</b><div style="margin:8px 0">${S.coll.usernames.map(u=>`<span class="tag">@${esc(u)} <a onclick="collDel('username','${esc(u)}')">✕</a></span>`).join('')||'<span class="mut">нет</span>'}</div><div class="row"><input id="c_user" class="grow" placeholder="username"><button class="b" onclick="collAdd('username',$('#c_user').value)">Добавить</button></div></div>
+<div class="card"><b>Коллекционный номер</b><div class="mut" style="margin:6px 0">Сейчас: ${S.coll.phone?'+'+esc(S.coll.phone):'нет'}</div><div class="row"><input id="c_num" class="grow" placeholder="пусто — случайный +888…"><button class="b" onclick="collAdd('number',$('#c_num').value)">Задать</button>${S.coll.phone?`<button class="b g" onclick="collDel('number','')">Убрать</button>`:''}</div></div>`}
+async function collAdd(kind,value){await api('/api/coll',{kind,value});toast('Готово');load()}
+async function collDel(kind,value){await api('/api/coll',{kind,value,remove:true});load()}
+function msg(){return `<div class="card"><label>Системное сообщение (от Telegram, 777000)</label><textarea id="m_text" placeholder="Текст"></textarea><div class="row" style="margin-top:10px"><button class="b" onclick="sendMsg('sys')">От Telegram</button><button class="b g" onclick="sendMsg('bot')">От Gift Studio</button></div></div>`}
+async function sendMsg(to){const t=$('#m_text').value;if(!t)return;await api('/api/msg',{to,text:t});toast('Отправлено');$('#m_text').value=''}
+function log(){return `<button class="b g" onclick="api('/api/logs/clear').then(load)">Очистить</button> <button class="b g" onclick="load()">Обновить</button><pre>${esc(S.logs.join('\n'))||'пусто'}</pre>`}
+load().catch(e=>{$('#app').textContent='Нет связи с локальным сервером: '+e});
+</script></body></html>

@@ -34,6 +34,7 @@ public class ButterGramOffline {
     public static final String CODE = "22222";
 
     private static final long BOT_ID = 7000000001L;
+    private static final long SYS_ID = 777000L;
     private static final String PREFS = "buttergram_offline";
 
     private static final Random random = new Random();
@@ -43,9 +44,17 @@ public class ButterGramOffline {
         int date;
         boolean out;
         String text;
+        long peer = BOT_ID;
+        String mkind = "";
+        String mpath = "";
+        String mname = "";
+        String mmime = "";
+        int mw;
+        int mh;
+        long mid;
     }
 
-    private static final ArrayList<Rec> records = new ArrayList<>();
+    private static final java.util.concurrent.CopyOnWriteArrayList<Rec> records = new java.util.concurrent.CopyOnWriteArrayList<>();
     private static boolean loaded;
 
     // ---------------------------------------------------------------- persistence
@@ -68,6 +77,14 @@ public class ButterGramOffline {
                 r.date = o.getInt("date");
                 r.out = o.getBoolean("out");
                 r.text = o.getString("text");
+                r.peer = o.optLong("peer", BOT_ID);
+                r.mkind = o.optString("mkind", "");
+                r.mpath = o.optString("mpath", "");
+                r.mname = o.optString("mname", "");
+                r.mmime = o.optString("mmime", "");
+                r.mw = o.optInt("mw", 0);
+                r.mh = o.optInt("mh", 0);
+                r.mid = o.optLong("mid", 0);
                 records.add(r);
             }
         } catch (Exception e) {
@@ -79,7 +96,7 @@ public class ButterGramOffline {
     private static synchronized void save() {
         try {
             final JSONArray arr = new JSONArray();
-            final int from = Math.max(0, records.size() - 300);
+            final int from = Math.max(0, records.size() - 400);
             for (int i = from; i < records.size(); i++) {
                 final Rec r = records.get(i);
                 final JSONObject o = new JSONObject();
@@ -87,6 +104,14 @@ public class ButterGramOffline {
                 o.put("date", r.date);
                 o.put("out", r.out);
                 o.put("text", r.text);
+                o.put("peer", r.peer);
+                o.put("mkind", r.mkind);
+                o.put("mpath", r.mpath);
+                o.put("mname", r.mname);
+                o.put("mmime", r.mmime);
+                o.put("mw", r.mw);
+                o.put("mh", r.mh);
+                o.put("mid", r.mid);
                 arr.put(o);
             }
             prefs().edit().putString("records", arr.toString()).apply();
@@ -117,6 +142,19 @@ public class ButterGramOffline {
         return p;
     }
 
+    private static final ArrayList<String> LOGS = new ArrayList<>();
+
+    public static synchronized void log(String m) {
+        LOGS.add(new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(new java.util.Date()) + " " + m);
+        while (LOGS.size() > 120) {
+            LOGS.remove(0);
+        }
+    }
+
+    private static int acc() {
+        return UserConfig.selectedAccount;
+    }
+
     private static void fixFlags(TLRPC.TL_user u) {
         int f = 1 | 2; // access hash, first name
         if (u.last_name != null) f |= 4;
@@ -126,17 +164,21 @@ public class ButterGramOffline {
         if (u.status != null) f |= 64;
         if (u.emoji_status != null) f |= (1 << 30);
         u.flags = f;
+        int f2 = 0;
+        if (u.usernames != null && !u.usernames.isEmpty()) f2 |= 1;
+        if (u.bot_verification_icon != 0) f2 |= (1 << 14);
+        u.flags2 = f2;
     }
 
     private static TLRPC.TL_user bot() {
         final TLRPC.TL_user u = new TLRPC.TL_user();
         u.id = BOT_ID;
         u.access_hash = 1;
-        u.first_name = "ButterBot";
-        u.username = "ButterBot";
+        u.first_name = "Gift Studio";
+        u.username = "GiftStudioBot";
         u.bot = true;
         u.bot_nochats = true;
-        u.bot_info_version = 1;
+        u.bot_info_version = 2;
         u.verified = true;
         u.contact = true;
         final TLRPC.TL_userStatusOnline st = new TLRPC.TL_userStatusOnline();
@@ -146,37 +188,94 @@ public class ButterGramOffline {
         return u;
     }
 
-    private static TLRPC.TL_user self(int account) {
-        final TLRPC.User cur = UserConfig.getInstance(account).getCurrentUser();
-        if (cur instanceof TLRPC.TL_user && cur.id == selfId()) {
-            final TLRPC.TL_user u = (TLRPC.TL_user) cur;
-            fixFlags(u);
-            return u;
-        }
+    private static TLRPC.TL_user sysUser() {
         final TLRPC.TL_user u = new TLRPC.TL_user();
-        u.id = selfId();
+        u.id = SYS_ID;
         u.access_hash = 1;
-        u.self = true;
+        u.first_name = "Telegram";
+        u.verified = true;
+        u.support = true;
+        final TLRPC.TL_userStatusRecently st = new TLRPC.TL_userStatusRecently();
+        u.status = st;
+        fixFlags(u);
+        return u;
+    }
+
+    private static ArrayList<String> collUsernames() {
+        final ArrayList<String> out = new ArrayList<>();
+        try {
+            final JSONArray a = new JSONArray(prefs().getString("coll_users", "[]"));
+            for (int i = 0; i < a.length(); i++) {
+                out.add(a.getString(i));
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+        return out;
+    }
+
+    private static void applyPrefs(TLRPC.TL_user u) {
         u.first_name = prefs().getString("name", "ButterGram");
-        u.phone = prefs().getString("phone", "70000000000");
-        u.verified = prefs().getBoolean("verified", false);
+        final String ln = prefs().getString("lastname", "");
+        u.last_name = ln.isEmpty() ? null : ln;
+        final String collPhone = prefs().getString("coll_phone", "");
+        u.phone = collPhone.isEmpty() ? prefs().getString("phone", "70000000000") : collPhone;
+        final long badge = prefs().getLong("badge", 0);
+        final boolean hasBadge = badgeById(badge) != null;
+        // the blue tick would hide a custom verification icon in the profile header
+        u.verified = prefs().getBoolean("verified", false) && !hasBadge;
         u.premium = prefs().getBoolean("premium", false);
         u.scam = prefs().getBoolean("scam", false);
         u.fake = prefs().getBoolean("fake", false);
+        u.bot_verification_icon = hasBadge ? badge : 0;
         final String un = prefs().getString("username", "");
-        if (!un.isEmpty()) {
-            u.username = un;
+        u.username = un.isEmpty() ? null : un;
+        u.usernames = new ArrayList<>();
+        final ArrayList<String> coll = collUsernames();
+        boolean primarySeen = false;
+        for (String c : coll) {
+            final TLRPC.TL_username tu = new TLRPC.TL_username();
+            tu.active = true;
+            tu.editable = false;
+            tu.username = c;
+            u.usernames.add(tu);
+            if (c.equalsIgnoreCase(un)) primarySeen = true;
         }
-        final String ln = prefs().getString("lastname", "");
-        if (!ln.isEmpty()) {
-            u.last_name = ln;
+        if (!coll.isEmpty() && !un.isEmpty() && !primarySeen) {
+            final TLRPC.TL_username tu = new TLRPC.TL_username();
+            tu.active = true;
+            tu.editable = true;
+            tu.username = un;
+            u.usernames.add(0, tu);
         }
-        u.bot_verification_icon = prefs().getLong("badge", 0);
+        if (u.username == null && !coll.isEmpty()) {
+            u.username = coll.get(0);
+        }
+    }
+
+    private static TLRPC.TL_user self(int account) {
+        final TLRPC.User cur = UserConfig.getInstance(account).getCurrentUser();
+        final TLRPC.TL_user u;
+        if (cur instanceof TLRPC.TL_user && cur.id == selfId()) {
+            u = (TLRPC.TL_user) cur;
+        } else {
+            u = new TLRPC.TL_user();
+            u.id = selfId();
+            u.access_hash = 1;
+            u.self = true;
+        }
+        applyPrefs(u);
         final TLRPC.TL_userStatusOnline st = new TLRPC.TL_userStatusOnline();
         st.expires = now() + 3600;
         u.status = st;
         fixFlags(u);
         return u;
+    }
+
+    private static void addUsers(ArrayList<TLRPC.User> to, int account) {
+        to.add(bot());
+        to.add(sysUser());
+        to.add(self(account));
     }
 
     // ---------------------------------------------------------------- messages
@@ -189,22 +288,112 @@ public class ButterGramOffline {
         m.out = r.out;
         m.unread = unread;
         m.flags = 256 | (r.out ? 2 : 0);
-        m.from_id = peer(r.out ? selfId() : BOT_ID);
-        m.peer_id = peer(r.out ? BOT_ID : selfId());
-        m.dialog_id = BOT_ID;
+        m.from_id = peer(r.out ? selfId() : r.peer);
+        m.peer_id = peer(r.out ? r.peer : selfId());
+        m.dialog_id = r.peer;
+        try {
+            if (r.mkind.equals("doc")) {
+                final TLRPC.TL_messageMediaDocument mm = new TLRPC.TL_messageMediaDocument();
+                mm.flags = 1;
+                mm.document = uploadedDoc(r);
+                m.media = mm;
+                m.flags |= 512;
+            } else if (r.mkind.equals("photo")) {
+                final TLRPC.TL_messageMediaPhoto mm = new TLRPC.TL_messageMediaPhoto();
+                mm.flags = 1;
+                mm.photo = uploadedPhoto(r);
+                m.media = mm;
+                m.flags |= 512;
+            }
+        } catch (Throwable t) {
+            log("media build failed: " + t);
+            FileLog.e(t);
+        }
         return m;
     }
 
-    private static synchronized Rec add(boolean out, String text) {
+    private static void copyFile(File src, File dst) throws java.io.IOException {
+        if (dst.exists() && dst.length() == src.length()) {
+            return;
+        }
+        dst.getParentFile().mkdirs();
+        try (FileInputStream in = new FileInputStream(src); FileOutputStream os = new FileOutputStream(dst)) {
+            final byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                os.write(buf, 0, n);
+            }
+        }
+    }
+
+    private static TLRPC.TL_document uploadedDoc(Rec r) throws java.io.IOException {
+        final TLRPC.TL_document d = new TLRPC.TL_document();
+        d.id = r.mid;
+        d.access_hash = 1;
+        d.file_reference = new byte[0];
+        d.date = r.date;
+        d.dc_id = 2;
+        d.mime_type = r.mmime == null || r.mmime.isEmpty() ? "application/octet-stream" : r.mmime;
+        final TLRPC.TL_documentAttributeFilename fn = new TLRPC.TL_documentAttributeFilename();
+        fn.file_name = r.mname;
+        d.attributes.add(fn);
+        final File src = new File(r.mpath);
+        d.size = src.length();
+        if (src.exists()) {
+            copyFile(src, FileLoader.getInstance(acc()).getPathToAttach(d, false));
+            copyFile(src, FileLoader.getInstance(acc()).getPathToAttach(d, true));
+        }
+        return d;
+    }
+
+    private static TLRPC.TL_photo uploadedPhoto(Rec r) throws java.io.IOException {
+        final TLRPC.TL_photo p = new TLRPC.TL_photo();
+        p.id = r.mid;
+        p.access_hash = 1;
+        p.file_reference = new byte[0];
+        p.date = r.date;
+        p.dc_id = 2;
+        final TLRPC.TL_photoSize ps = new TLRPC.TL_photoSize();
+        ps.type = "x";
+        ps.w = r.mw;
+        ps.h = r.mh;
+        final File src = new File(r.mpath);
+        ps.size = (int) src.length();
+        ps.location = new TLRPC.TL_fileLocationToBeDeprecated();
+        ps.location.volume_id = -p.id;
+        ps.location.local_id = 'x';
+        p.sizes.add(ps);
+        if (src.exists()) {
+            copyFile(src, FileLoader.getInstance(acc()).getPathToAttach(ps, true));
+            copyFile(src, FileLoader.getInstance(acc()).getPathToAttach(ps, false));
+        }
+        return p;
+    }
+
+    private static synchronized Rec add(long peerId, boolean out, String text) {
         load();
         final Rec r = new Rec();
         r.id = nextId();
         r.date = now();
         r.out = out;
         r.text = text;
+        r.peer = peerId;
         records.add(r);
         save();
         return r;
+    }
+
+    private static Rec add(boolean out, String text) {
+        return add(BOT_ID, out, text);
+    }
+
+    private static Rec lastOf(long peerId) {
+        for (int i = records.size() - 1; i >= 0; i--) {
+            if (records.get(i).peer == peerId) {
+                return records.get(i);
+            }
+        }
+        return null;
     }
 
     private static TLRPC.TL_updates_state state() {
@@ -217,11 +406,12 @@ public class ButterGramOffline {
         return s;
     }
 
-    private static TLRPC.TL_dialog dialog() {
+    private static TLRPC.TL_dialog dialog(long peerId) {
         load();
         final TLRPC.TL_dialog d = new TLRPC.TL_dialog();
-        d.peer = peer(BOT_ID);
-        d.top_message = records.isEmpty() ? 0 : records.get(records.size() - 1).id;
+        d.peer = peer(peerId);
+        final Rec last = lastOf(peerId);
+        d.top_message = last == null ? 0 : last.id;
         d.unread_count = 0;
         d.read_inbox_max_id = d.top_message;
         d.read_outbox_max_id = d.top_message;
@@ -237,8 +427,7 @@ public class ButterGramOffline {
         un.pts_count = 1;
         final TLRPC.TL_updates upd = new TLRPC.TL_updates();
         upd.updates.add(un);
-        upd.users.add(bot());
-        upd.users.add(self(account));
+        addUsers(upd.users, account);
         upd.date = now();
         upd.seq = 0;
         MessagesController.getInstance(account).processUpdates(upd, false);
@@ -246,9 +435,17 @@ public class ButterGramOffline {
 
     private static void botSay(int account, String text) {
         Utilities.stageQueue.postRunnable(() -> {
-            final Rec r = add(false, text);
+            final Rec r = add(BOT_ID, false, text);
             deliver(account, r, true);
         }, 600);
+    }
+
+    /** A message from the "Telegram" service account (777000). */
+    private static void sysSay(int account, String text) {
+        Utilities.stageQueue.postRunnable(() -> {
+            final Rec r = add(SYS_ID, false, text);
+            deliver(account, r, true);
+        }, 300);
     }
 
     // ---------------------------------------------------------------- request handling
@@ -271,9 +468,13 @@ public class ButterGramOffline {
             err = error(m != null && m.startsWith("ERR:") ? m.substring(4) : "OFFLINE_MODE");
         } catch (Throwable t) {
             FileLog.e(t);
+            log("EXC in " + req.getClass().getSimpleName() + ": " + t);
         }
         if (res == null && err == null) {
+            log("unhandled " + req.getClass().getSimpleName());
             err = error("OFFLINE_MODE");
+        } else if (err != null) {
+            log(req.getClass().getSimpleName() + " -> " + err.text);
         }
         final TLObject fres = res;
         final TLRPC.TL_error ferr = err;
@@ -323,6 +524,7 @@ public class ButterGramOffline {
             }
             final TLRPC.TL_auth_authorization a = new TLRPC.TL_auth_authorization();
             a.user = self(account);
+            welcome(account);
             return a;
         }
         if (req instanceof TLRPC.TL_auth_resendCode) {
@@ -345,24 +547,37 @@ public class ButterGramOffline {
             final TLRPC.TL_messages_dialogs r = new TLRPC.TL_messages_dialogs();
             final TLRPC.TL_messages_getDialogs q = (TLRPC.TL_messages_getDialogs) req;
             if (q.offset_date == 0 && q.offset_id == 0 && q.folder_id == 0) {
-                r.dialogs.add(dialog());
-                if (!records.isEmpty()) {
-                    r.messages.add(build(records.get(records.size() - 1), false));
+                final long[] peers = {SYS_ID, BOT_ID};
+                for (long pid : peers) {
+                    final Rec last = lastOf(pid);
+                    if (last == null && pid != BOT_ID) {
+                        continue;
+                    }
+                    r.dialogs.add(dialog(pid));
+                    if (last != null) {
+                        r.messages.add(build(last, false));
+                    }
                 }
-                r.users.add(bot());
-                r.users.add(self(account));
+                addUsers(r.users, account);
             }
             r.count = r.dialogs.size();
             return r;
         }
         if (req instanceof TLRPC.TL_messages_getPeerDialogs) {
             final TLRPC.TL_messages_peerDialogs r = new TLRPC.TL_messages_peerDialogs();
-            r.dialogs.add(dialog());
-            if (!records.isEmpty()) {
-                r.messages.add(build(records.get(records.size() - 1), false));
+            final TLRPC.TL_messages_getPeerDialogs gq = (TLRPC.TL_messages_getPeerDialogs) req;
+            for (TLRPC.TL_inputDialogPeer ip : peerList(gq)) {
+                final long pid = ip.peer instanceof TLRPC.TL_inputPeerUser ? ip.peer.user_id : 0;
+                if (pid != BOT_ID && pid != SYS_ID) {
+                    continue;
+                }
+                final Rec last = lastOf(pid);
+                r.dialogs.add(dialog(pid));
+                if (last != null) {
+                    r.messages.add(build(last, false));
+                }
             }
-            r.users.add(bot());
-            r.users.add(self(account));
+            addUsers(r.users, account);
             r.state = state();
             return r;
         }
@@ -370,16 +585,21 @@ public class ButterGramOffline {
             final TLRPC.TL_messages_getHistory q = (TLRPC.TL_messages_getHistory) req;
             final TLRPC.TL_messages_messages r = new TLRPC.TL_messages_messages();
             final int limit = q.limit <= 0 ? 20 : q.limit;
-            for (int i = records.size() - 1; i >= 0 && r.messages.size() < limit; i--) {
+            final long hp = q.peer instanceof TLRPC.TL_inputPeerUser ? q.peer.user_id : 0;
+            int total = 0;
+            for (int i = records.size() - 1; i >= 0; i--) {
                 final Rec rec = records.get(i);
-                if (q.offset_id != 0 && rec.id >= q.offset_id) {
+                if (rec.peer != hp) {
+                    continue;
+                }
+                total++;
+                if (r.messages.size() >= limit || q.offset_id != 0 && rec.id >= q.offset_id) {
                     continue;
                 }
                 r.messages.add(build(rec, false));
             }
-            r.users.add(bot());
-            r.users.add(self(account));
-            r.count = records.size();
+            addUsers(r.users, account);
+            r.count = total;
             return r;
         }
         if (req instanceof TLRPC.TL_upload_saveFilePart) {
@@ -394,32 +614,50 @@ public class ButterGramOffline {
         }
         if (req instanceof TLRPC.TL_messages_sendMedia) {
             final TLRPC.TL_messages_sendMedia q = (TLRPC.TL_messages_sendMedia) req;
-            final TLRPC.InputFile inf = q.media == null ? null : q.media.file;
-            final String fname = inf == null || inf.name == null ? "file" : inf.name;
-            final File got = inf == null ? null : assemble(inf.id, inf.parts, fname);
-            final Rec mine = add(true, "\uD83D\uDCCE " + fname);
+            final long to = q.peer instanceof TLRPC.TL_inputPeerUser ? q.peer.user_id : BOT_ID;
+            final Rec mine = mediaRec(to, q.media, q.message);
+            final TLRPC.TL_updates upd = new TLRPC.TL_updates();
             final TL_update.TL_updateMessageID uid = new TL_update.TL_updateMessageID();
             uid.id = mine.id;
             uid.random_id = q.random_id;
+            upd.updates.add(uid);
             final TL_update.TL_updateNewMessage un = new TL_update.TL_updateNewMessage();
             un.message = build(mine, false);
             un.pts = MessagesStorage.getInstance(account).getLastPtsValue() + 1;
             un.pts_count = 1;
-            final TLRPC.TL_updates upd = new TLRPC.TL_updates();
-            upd.updates.add(uid);
             upd.updates.add(un);
-            upd.users.add(bot());
-            upd.users.add(self(account));
+            addUsers(upd.users, account);
             upd.date = now();
             upd.seq = 0;
-            if (got != null) {
-                handleFile(account, got, fname);
+            afterMedia(account, mine);
+            return upd;
+        }
+        if (req instanceof TLRPC.TL_messages_sendMultiMedia) {
+            final TLRPC.TL_messages_sendMultiMedia q = (TLRPC.TL_messages_sendMultiMedia) req;
+            final long to = q.peer instanceof TLRPC.TL_inputPeerUser ? q.peer.user_id : BOT_ID;
+            final TLRPC.TL_updates upd = new TLRPC.TL_updates();
+            for (TLRPC.TL_inputSingleMedia sm : q.multi_media) {
+                final Rec mine = mediaRec(to, sm.media, sm.message);
+                final TL_update.TL_updateMessageID uid = new TL_update.TL_updateMessageID();
+                uid.id = mine.id;
+                uid.random_id = sm.random_id;
+                upd.updates.add(uid);
+                final TL_update.TL_updateNewMessage un = new TL_update.TL_updateNewMessage();
+                un.message = build(mine, false);
+                un.pts = MessagesStorage.getInstance(account).getLastPtsValue() + 1 + upd.updates.size() / 2;
+                un.pts_count = 1;
+                upd.updates.add(un);
+                afterMedia(account, mine);
             }
+            addUsers(upd.users, account);
+            upd.date = now();
+            upd.seq = 0;
             return upd;
         }
         if (req instanceof TLRPC.TL_messages_sendMessage) {
             final TLRPC.TL_messages_sendMessage q = (TLRPC.TL_messages_sendMessage) req;
-            final Rec mine = add(true, q.message == null ? "" : q.message);
+            final long to = q.peer instanceof TLRPC.TL_inputPeerUser ? q.peer.user_id : BOT_ID;
+            final Rec mine = add(to, true, q.message == null ? "" : q.message);
             final TLRPC.TL_updateShortSentMessage r = new TLRPC.TL_updateShortSentMessage();
             r.out = true;
             r.flags = 2;
@@ -427,7 +665,9 @@ public class ButterGramOffline {
             r.pts = MessagesStorage.getInstance(account).getLastPtsValue() + 1;
             r.pts_count = 1;
             r.date = mine.date;
-            handleCommand(account, mine.text);
+            if (to == BOT_ID) {
+                handleCommand(account, mine.text);
+            }
             return r;
         }
         if (req instanceof TLRPC.TL_messages_readHistory) {
@@ -443,6 +683,8 @@ public class ButterGramOffline {
                     v.objects.add(self(account));
                 } else if (iu instanceof TLRPC.TL_inputUser && iu.user_id == BOT_ID) {
                     v.objects.add(bot());
+                } else if (iu instanceof TLRPC.TL_inputUser && iu.user_id == SYS_ID) {
+                    v.objects.add(sysUser());
                 }
             }
             return v;
@@ -450,13 +692,19 @@ public class ButterGramOffline {
         if (req instanceof TLRPC.TL_users_getFullUser) {
             final TLRPC.InputUser iu = ((TLRPC.TL_users_getFullUser) req).id;
             final boolean isBot = iu instanceof TLRPC.TL_inputUser && iu.user_id == BOT_ID;
+            final boolean isSys = iu instanceof TLRPC.TL_inputUser && iu.user_id == SYS_ID;
             final TLRPC.TL_users_userFull r = new TLRPC.TL_users_userFull();
             final TLRPC.TL_userFull f = new TLRPC.TL_userFull();
-            final TLRPC.User u = isBot ? bot() : self(account);
+            final TLRPC.User u = isBot ? bot() : isSys ? sysUser() : self(account);
             f.id = u.id;
             f.user = u;
-            f.about = isBot ? "Локальный бот ButterGram: /help" : prefs().getString("about", "");
-            final Badge activeBadge = isBot ? null : badgeById(prefs().getLong("badge", 0));
+            f.about = isBot ? "Студия подарков и верификаций ButterGram. Откройте мини-приложение кнопкой «Studio» или напишите /help"
+                    : isSys ? "Служебные уведомления Telegram" : prefs().getString("about", "");
+            if (isBot) {
+                f.bot_info = botInfo();
+                f.flags |= 8;
+            }
+            final Badge activeBadge = isBot || isSys ? null : badgeById(prefs().getLong("badge", 0));
             if (activeBadge != null) {
                 final org.telegram.tgnet.tl.TL_bots.BotVerification bv = new org.telegram.tgnet.tl.TL_bots.BotVerification();
                 bv.bot_id = BOT_ID;
@@ -467,7 +715,7 @@ public class ButterGramOffline {
             }
             f.notify_settings = new TLRPC.TL_peerNotifySettings();
             f.settings = new TLRPC.TL_peerSettings();
-            f.stargifts_count = isBot ? 0 : myGifts.size();
+            f.stargifts_count = isBot || isSys ? 0 : myGifts.size();
             r.full_user = f;
             r.users.add(u);
             return r;
@@ -589,6 +837,27 @@ public class ButterGramOffline {
             r.users.add(self(account));
             return r;
         }
+        if (req instanceof TLRPC.TL_messages_requestWebView) {
+            final TLRPC.TL_webViewResultUrl r = new TLRPC.TL_webViewResultUrl();
+            r.query_id = 5000000000L + random.nextInt(1000000);
+            r.fullsize = true;
+            r.same_origin = true;
+            r.url = studioUrl();
+            return r;
+        }
+        if (req instanceof TLRPC.TL_messages_prolongWebView) {
+            return new TLRPC.TL_boolTrue();
+        }
+        if (req instanceof org.telegram.tgnet.tl.TL_fragment.TL_getCollectibleInfo) {
+            final org.telegram.tgnet.tl.TL_fragment.TL_collectibleInfo r = new org.telegram.tgnet.tl.TL_fragment.TL_collectibleInfo();
+            r.purchase_date = now() - 86400 * 30;
+            r.currency = "USD";
+            r.amount = 1234500L;
+            r.crypto_currency = "TON";
+            r.crypto_amount = 250000000000L;
+            r.url = "https://fragment.com";
+            return r;
+        }
         switch (name) {
             case "updateStatus":
             case "setTyping":
@@ -637,9 +906,9 @@ public class ButterGramOffline {
         String file = "";
     }
 
-    private static final ArrayList<Def> defs = new ArrayList<>();
-    private static final ArrayList<MyGift> myGifts = new ArrayList<>();
-    private static final ArrayList<Badge> badges = new ArrayList<>();
+    private static final java.util.concurrent.CopyOnWriteArrayList<Def> defs = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private static final java.util.concurrent.CopyOnWriteArrayList<MyGift> myGifts = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private static final java.util.concurrent.CopyOnWriteArrayList<Badge> badges = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     private static final int[][] BACKDROPS = {
             {0xE8B16B, 0xB5702E, 0xFFE2B0},
@@ -891,6 +1160,7 @@ public class ButterGramOffline {
                 }
             }
             d.size = out.length();
+            copyFile(out, FileLoader.getInstance(account).getPathToAttach(d, false));
         } catch (Throwable t) {
             FileLog.e(t);
         }
@@ -1089,7 +1359,7 @@ public class ButterGramOffline {
     }
 
     private static final String HELP =
-            "ButterBot — локальная песочница. Команды:\n\n"
+            "Gift Studio — локальная песочница. Всё удобнее делать в мини-приложении (кнопка «Studio» или /studio). Команды:\n\n"
                     + "ПОДАРКИ\n"
                     + "/newgift Название | тираж | цена | эмодзи | издатель — новый подарок в магазин. Тираж 0 = без лимита, издатель: me, bot или пусто. Потом пришлите .tgs файлом или /skip\n"
                     + "/gifts — подарки в магазине\n"
@@ -1105,6 +1375,11 @@ public class ButterGramOffline {
                     + "ПРОФИЛЬ\n"
                     + "/name Имя | Фамилия, /username ник, /about текст\n"
                     + "/premium, /scam, /fake — метки вкл/выкл\n"
+                    + "КОЛЛЕКЦИОННОЕ\n"
+                    + "/collect username ник — коллекционный username (/collect username off ник — убрать)\n"
+                    + "/collect number [цифры] — коллекционный номер +888…, /collect number off\n\n"
+                    + "СЕРВИС\n"
+                    + "/studio — ссылка на мини-приложение, /log — журнал ошибок, /system текст — сообщение от Telegram\n"
                     + "Имя, фамилию и описание можно менять и в обычных настройках профиля.";
 
     private static String pendingKind = "";
@@ -1128,6 +1403,48 @@ public class ButterGramOffline {
             case "/help":
                 botSay(account, HELP);
                 break;
+            case "/studio":
+                botSay(account, "Мини-приложение открывается кнопкой «Studio» слева от поля ввода. Если кнопки нет — переоткройте чат.");
+                break;
+            case "/log": {
+                final StringBuilder sb = new StringBuilder("Журнал:\n");
+                synchronized (ButterGramOffline.class) {
+                    final int from = Math.max(0, LOGS.size() - 25);
+                    for (int i = from; i < LOGS.size(); i++) {
+                        sb.append(LOGS.get(i)).append('\n');
+                    }
+                    if (LOGS.isEmpty()) sb.append("(пусто)");
+                }
+                botSay(account, sb.toString());
+                break;
+            }
+            case "/system":
+                sysSay(account, arg.isEmpty() ? "Тестовое системное сообщение." : arg);
+                break;
+            case "/collect": {
+                final String[] ca = arg.split("\\s+");
+                final boolean off = ca.length > 1 && ca[1].equalsIgnoreCase("off");
+                try {
+                    final JSONObject o = new JSONObject();
+                    if (ca[0].equalsIgnoreCase("username") && ca.length > 1) {
+                        o.put("kind", "username");
+                        o.put("value", off ? (ca.length > 2 ? ca[2] : "") : ca[1]);
+                        o.put("remove", off);
+                    } else if (ca[0].equalsIgnoreCase("number")) {
+                        o.put("kind", "number");
+                        o.put("value", !off && ca.length > 1 ? ca[1] : "");
+                        o.put("remove", off);
+                    } else {
+                        botSay(account, "Использование: /collect username ник | /collect number [цифры]");
+                        break;
+                    }
+                    api("POST", "/api/coll", "", o.toString().getBytes("UTF-8"));
+                    botSay(account, "Готово. Загляните в профиль.");
+                } catch (Exception e) {
+                    botSay(account, "Ошибка: " + e);
+                }
+                break;
+            }
             case "/verify":
             case "/premium":
             case "/scam":
@@ -1398,5 +1715,418 @@ public class ButterGramOffline {
             return "";
         }
         return out.getAbsolutePath();
+    }
+
+    // ---------------------------------------------------------------- extras: media, welcome, bot info, mini app API
+
+    private static ArrayList<TLRPC.TL_inputDialogPeer> peerList(TLRPC.TL_messages_getPeerDialogs q) {
+        final ArrayList<TLRPC.TL_inputDialogPeer> out = new ArrayList<>();
+        for (TLRPC.InputDialogPeer p : q.peers) {
+            if (p instanceof TLRPC.TL_inputDialogPeer) {
+                out.add((TLRPC.TL_inputDialogPeer) p);
+            }
+        }
+        return out;
+    }
+
+    private static Rec mediaRec(long to, TLRPC.InputMedia media, String caption) {
+        String fname = "file";
+        File got = null;
+        final TLRPC.InputFile inf = media == null ? null : media.file;
+        if (media != null) {
+            for (TLRPC.DocumentAttribute at : media.attributes) {
+                if (at instanceof TLRPC.TL_documentAttributeFilename && at.file_name != null) {
+                    fname = at.file_name;
+                }
+            }
+        }
+        if (inf != null && inf.name != null && fname.equals("file")) {
+            fname = inf.name;
+        }
+        if (inf != null) {
+            got = assemble(inf.id, Math.max(1, inf.parts), fname);
+        }
+        final Rec r = add(to, true, caption == null ? "" : caption);
+        r.mname = fname;
+        if (got != null && got.exists() && got.length() > 0) {
+            r.mid = 8000000000000L + (random.nextLong() & 0xffffffffL);
+            r.mpath = got.getAbsolutePath();
+            r.mmime = media.mime_type == null ? "" : media.mime_type;
+            r.mkind = "doc";
+            if (media instanceof TLRPC.TL_inputMediaUploadedPhoto) {
+                final android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+                o.inJustDecodeBounds = true;
+                android.graphics.BitmapFactory.decodeFile(got.getAbsolutePath(), o);
+                if (o.outWidth > 0 && o.outHeight > 0) {
+                    r.mkind = "photo";
+                    r.mw = o.outWidth;
+                    r.mh = o.outHeight;
+                }
+            }
+            log("file received: " + fname + " (" + got.length() + " bytes, " + r.mkind + ")");
+        } else {
+            r.text = ("📎 " + fname + (r.text.isEmpty() ? "" : "\n" + r.text)).trim();
+            log("file upload produced no data for " + fname);
+        }
+        save();
+        return r;
+    }
+
+    private static void afterMedia(int account, Rec rec) {
+        if (rec.peer != BOT_ID || rec.mpath.isEmpty()) {
+            return;
+        }
+        final String nm = rec.mkind.equals("photo") ? "photo.png" : rec.mname;
+        handleFile(account, new File(rec.mpath), nm);
+    }
+
+    private static void welcome(int account) {
+        Utilities.stageQueue.postRunnable(() -> welcomeNow(account), 2500);
+    }
+
+    private static void welcomeNow(int account) {
+        if (lastOf(SYS_ID) == null) {
+            sysSay(account, "Код для входа: " + CODE + ". Никому его не сообщайте.\n\nЭто локальная копия ButterGram: серверов Telegram здесь нет, поэтому сюда будут приходить системные уведомления о подарках, верификациях и коллекционных username.");
+        }
+        if (lastOf(BOT_ID) == null) {
+            botSay(account, "Привет! Я Gift Studio. Нажмите «Studio» слева от поля ввода, чтобы открыть мини-приложение, или напишите /help.");
+        }
+    }
+
+    private static org.telegram.tgnet.tl.TL_bots.TL_botInfo botInfo() {
+        final org.telegram.tgnet.tl.TL_bots.TL_botInfo bi = new org.telegram.tgnet.tl.TL_bots.TL_botInfo();
+        bi.user_id = BOT_ID;
+        bi.description = "Gift Studio — локальная студия ButterGram: подарки, верификации, коллекционные username и номера.";
+        final String[][] cmds = {
+                {"help", "Список команд"}, {"gifts", "Подарки в магазине"}, {"log", "Журнал ошибок"},
+                {"studio", "Открыть мини-приложение"}, {"verify", "Синяя галочка"}, {"badges", "Верификации"}
+        };
+        for (String[] c : cmds) {
+            final TLRPC.TL_botCommand bc = new TLRPC.TL_botCommand();
+            bc.command = c[0];
+            bc.description = c[1];
+            bi.commands.add(bc);
+        }
+        final org.telegram.tgnet.tl.TL_bots.TL_botMenuButton mb = new org.telegram.tgnet.tl.TL_bots.TL_botMenuButton();
+        mb.text = "Studio";
+        mb.url = studioUrl();
+        bi.menu_button = mb;
+        bi.flags = 1 | 2 | 4 | 8;
+        return bi;
+    }
+
+    private static String studioUrl() {
+        final int port = ButterGramStudio.start();
+        String k = prefs().getString("studio_token", "");
+        if (k.isEmpty()) {
+            k = Long.toHexString(random.nextLong() & Long.MAX_VALUE);
+            prefs().edit().putString("studio_token", k).apply();
+        }
+        return "http://127.0.0.1:" + port + "/?k=" + k;
+    }
+
+    static boolean checkToken(String k) {
+        final String t = prefs().getString("studio_token", "");
+        return !t.isEmpty() && t.equals(k);
+    }
+
+    private static void refreshShop(int account) {
+        AndroidUtilities.runOnUIThread(() -> {
+            try {
+                StarsController.getInstance(account).invalidateStarGifts();
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+        });
+    }
+
+    private static void purge(int account, Def d) {
+        try {
+            final TLRPC.TL_document doc = makeDoc(account, d.id, d.glyph, false, d.file);
+            FileLoader.getInstance(account).getPathToAttach(doc, true).delete();
+            FileLoader.getInstance(account).getPathToAttach(doc, false).delete();
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    private static String extOf(String name) {
+        final String l = name == null ? "" : name.toLowerCase();
+        return l.endsWith(".tgs") ? ".tgs" : l.endsWith(".webp") ? ".webp" : ".png";
+    }
+
+    private static JSONObject stateJson() throws Exception {
+        final JSONObject o = new JSONObject();
+        final JSONObject p = new JSONObject();
+        p.put("name", prefs().getString("name", "ButterGram"));
+        p.put("last", prefs().getString("lastname", ""));
+        p.put("username", prefs().getString("username", ""));
+        p.put("about", prefs().getString("about", ""));
+        p.put("phone", prefs().getString("phone", ""));
+        p.put("premium", prefs().getBoolean("premium", false));
+        p.put("verified", prefs().getBoolean("verified", false));
+        p.put("scam", prefs().getBoolean("scam", false));
+        p.put("fake", prefs().getBoolean("fake", false));
+        p.put("stars", prefs().getLong("stars", 100000L));
+        p.put("badge", prefs().getLong("badge", 0));
+        o.put("profile", p);
+        final JSONArray g = new JSONArray();
+        for (Def d : defs) {
+            final JSONObject j = new JSONObject();
+            j.put("id", d.id);
+            j.put("title", d.title);
+            j.put("supply", d.supply);
+            j.put("sold", d.sold);
+            j.put("price", d.price);
+            j.put("issuer", d.issuer);
+            j.put("glyph", d.glyph);
+            j.put("file", !d.file.isEmpty());
+            g.put(j);
+        }
+        o.put("gifts", g);
+        final JSONArray mine = new JSONArray();
+        for (MyGift m : myGifts) {
+            final Def d = defById(m.def);
+            final JSONObject j = new JSONObject();
+            j.put("uid", m.uid);
+            j.put("title", d == null ? "?" : d.title);
+            j.put("glyph", d == null ? "🎁" : d.glyph);
+            j.put("num", m.num);
+            j.put("unique", m.unique);
+            mine.put(j);
+        }
+        o.put("mine", mine);
+        final JSONArray b = new JSONArray();
+        for (Badge x : badges) {
+            final JSONObject j = new JSONObject();
+            j.put("id", x.id);
+            j.put("title", x.title);
+            j.put("desc", x.desc);
+            j.put("glyph", x.glyph);
+            j.put("file", !x.file.isEmpty());
+            b.put(j);
+        }
+        o.put("badges", b);
+        final JSONObject c = new JSONObject();
+        c.put("usernames", new JSONArray(prefs().getString("coll_users", "[]")));
+        c.put("phone", prefs().getString("coll_phone", ""));
+        o.put("coll", c);
+        final JSONArray lg = new JSONArray();
+        synchronized (ButterGramOffline.class) {
+            for (String s : LOGS) {
+                lg.put(s);
+            }
+        }
+        o.put("logs", lg);
+        return o;
+    }
+
+    /** Called by the local web server for the Gift Studio mini app. Returns a JSON string. */
+    static String api(String method, String path, String query, byte[] body) {
+        load();
+        final int account = acc();
+        try {
+            if (path.equals("/api/state")) {
+                return stateJson().toString();
+            }
+            if (path.equals("/api/file")) {
+                final java.util.Map<String, String> q = new java.util.HashMap<>();
+                if (query != null) {
+                    for (String kv : query.split("&")) {
+                        final int i = kv.indexOf('=');
+                        if (i > 0) {
+                            q.put(kv.substring(0, i), java.net.URLDecoder.decode(kv.substring(i + 1), "UTF-8"));
+                        }
+                    }
+                }
+                final String kind = q.get("kind");
+                final long id = Long.parseLong(q.get("id"));
+                final String nm = q.get("name");
+                final File out = new File(dir(), (kind + "_" + id) + extOf(nm));
+                try (FileOutputStream os = new FileOutputStream(out)) {
+                    os.write(body);
+                }
+                if ("gift".equals(kind)) {
+                    final Def d = defById(id);
+                    if (d == null) return "{\"ok\":false,\"error\":\"no gift\"}";
+                    d.file = out.getAbsolutePath();
+                    saveDefs();
+                    purge(account, d);
+                    refreshShop(account);
+                    refreshGifts(account);
+                } else {
+                    final Badge b = badgeById(id);
+                    if (b == null) return "{\"ok\":false,\"error\":\"no badge\"}";
+                    b.file = out.getAbsolutePath();
+                    saveBadges();
+                    applySelf(account);
+                }
+                log("mini app: file for " + kind + " " + id + " (" + body.length + " bytes)");
+                return "{\"ok\":true}";
+            }
+            final JSONObject in = body != null && body.length > 0 ? new JSONObject(new String(body, "UTF-8")) : new JSONObject();
+            switch (path) {
+                case "/api/gift/save": {
+                    Def d = in.optLong("id", 0) != 0 ? defById(in.getLong("id")) : null;
+                    final boolean isNew = d == null;
+                    if (isNew) {
+                        d = new Def();
+                        d.id = 7200000000L + prefs().getInt("def_counter", 0);
+                        prefs().edit().putInt("def_counter", prefs().getInt("def_counter", 0) + 1).apply();
+                    }
+                    final String oldGlyph = d.glyph;
+                    d.title = in.optString("title", d.title).trim();
+                    if (d.title.isEmpty()) d.title = "Gift";
+                    d.supply = Math.max(0, in.optInt("supply", d.supply));
+                    d.price = Math.max(1, in.optLong("price", d.price));
+                    final String gl = in.optString("glyph", d.glyph).trim();
+                    if (!gl.isEmpty()) d.glyph = gl;
+                    d.issuer = in.optString("issuer", d.issuer).trim().toLowerCase();
+                    if (isNew) {
+                        defs.add(d);
+                    } else if (!oldGlyph.equals(d.glyph)) {
+                        purge(account, d);
+                    }
+                    saveDefs();
+                    refreshShop(account);
+                    refreshGifts(account);
+                    return "{\"ok\":true,\"id\":" + d.id + "}";
+                }
+                case "/api/gift/delete": {
+                    final Def d = defById(in.getLong("id"));
+                    if (d != null) {
+                        defs.remove(d);
+                        saveDefs();
+                        refreshShop(account);
+                    }
+                    return "{\"ok\":true}";
+                }
+                case "/api/gift/give": {
+                    final Def d = defById(in.getLong("id"));
+                    if (d == null) return "{\"ok\":false,\"error\":\"no gift\"}";
+                    final boolean unique = in.optBoolean("unique", true);
+                    final int count = Math.max(1, Math.min(50, in.optInt("count", 1)));
+                    for (int i = 0; i < count; i++) {
+                        d.sold++;
+                        addMyGift(account, d, unique, unique);
+                    }
+                    saveDefs();
+                    refreshShop(account);
+                    sysSay(account, "Вам выдан подарок " + d.glyph + " " + d.title + (count > 1 ? " ×" + count : "") + (unique ? " (коллекционный №" + d.sold + ")" : "") + ".");
+                    return "{\"ok\":true}";
+                }
+                case "/api/gift/clear":
+                    myGifts.clear();
+                    saveMyGifts();
+                    refreshGifts(account);
+                    return "{\"ok\":true}";
+                case "/api/badge/save": {
+                    Badge b = in.optLong("id", 0) != 0 ? badgeById(in.getLong("id")) : null;
+                    if (b == null) {
+                        b = new Badge();
+                        b.id = 7300000000L + prefs().getInt("badge_counter", 0);
+                        prefs().edit().putInt("badge_counter", prefs().getInt("badge_counter", 0) + 1).apply();
+                        badges.add(b);
+                    }
+                    b.title = in.optString("title", b.title).trim();
+                    if (b.title.isEmpty()) b.title = "Badge";
+                    b.desc = in.optString("desc", b.desc).trim();
+                    final String gl = in.optString("glyph", b.glyph).trim();
+                    if (!gl.isEmpty()) b.glyph = gl;
+                    saveBadges();
+                    applySelf(account);
+                    return "{\"ok\":true,\"id\":" + b.id + "}";
+                }
+                case "/api/badge/delete": {
+                    final Badge b = badgeById(in.getLong("id"));
+                    if (b != null) {
+                        badges.remove(b);
+                        saveBadges();
+                        if (prefs().getLong("badge", 0) == b.id) {
+                            prefs().edit().putLong("badge", 0).apply();
+                        }
+                        applySelf(account);
+                    }
+                    return "{\"ok\":true}";
+                }
+                case "/api/badge/set": {
+                    final long id = in.optLong("id", 0);
+                    prefs().edit().putLong("badge", badgeById(id) == null ? 0 : id).apply();
+                    applySelf(account);
+                    if (id != 0) {
+                        final Badge b = badgeById(id);
+                        if (b != null) sysSay(account, "В вашем профиле показана верификация «" + b.title + "».");
+                    }
+                    return "{\"ok\":true}";
+                }
+                case "/api/profile": {
+                    final SharedPreferences.Editor ed = prefs().edit();
+                    if (in.has("name")) ed.putString("name", in.getString("name").trim());
+                    if (in.has("last")) ed.putString("lastname", in.getString("last").trim());
+                    if (in.has("username")) ed.putString("username", in.getString("username").replace("@", "").trim());
+                    if (in.has("about")) ed.putString("about", in.getString("about"));
+                    if (in.has("phone")) ed.putString("phone", in.getString("phone").replaceAll("[^0-9]", ""));
+                    if (in.has("premium")) ed.putBoolean("premium", in.getBoolean("premium"));
+                    if (in.has("verified")) ed.putBoolean("verified", in.getBoolean("verified"));
+                    if (in.has("scam")) ed.putBoolean("scam", in.getBoolean("scam"));
+                    if (in.has("fake")) ed.putBoolean("fake", in.getBoolean("fake"));
+                    if (in.has("stars")) ed.putLong("stars", Math.max(0, in.getLong("stars")));
+                    ed.apply();
+                    applySelf(account);
+                    return "{\"ok\":true}";
+                }
+                case "/api/coll": {
+                    final String kind = in.getString("kind");
+                    final String val = in.optString("value", "").replace("@", "").trim();
+                    final boolean remove = in.optBoolean("remove", false);
+                    if (kind.equals("username")) {
+                        final ArrayList<String> list = collUsernames();
+                        if (remove) {
+                            list.remove(val);
+                        } else if (!val.isEmpty() && !list.contains(val)) {
+                            list.add(val);
+                        }
+                        prefs().edit().putString("coll_users", new JSONArray(list).toString()).apply();
+                        if (!remove && !val.isEmpty()) {
+                            sysSay(account, "Коллекционный username @" + val + " теперь принадлежит вам.");
+                        }
+                    } else {
+                        String num = val.replaceAll("[^0-9]", "");
+                        if (remove) {
+                            num = "";
+                        } else if (num.isEmpty()) {
+                            num = "888" + (10000000 + random.nextInt(89999999));
+                        } else if (!num.startsWith("888")) {
+                            num = "888" + num;
+                        }
+                        prefs().edit().putString("coll_phone", num).apply();
+                        if (!num.isEmpty()) {
+                            sysSay(account, "Коллекционный номер +" + num + " теперь ваш.");
+                        }
+                    }
+                    applySelf(account);
+                    return "{\"ok\":true}";
+                }
+                case "/api/msg": {
+                    final String text = in.optString("text", "");
+                    if (!text.isEmpty()) {
+                        if ("bot".equals(in.optString("to", "sys"))) botSay(account, text);
+                        else sysSay(account, text);
+                    }
+                    return "{\"ok\":true}";
+                }
+                case "/api/logs/clear":
+                    synchronized (ButterGramOffline.class) {
+                        LOGS.clear();
+                    }
+                    return "{\"ok\":true}";
+                default:
+                    return "{\"ok\":false,\"error\":\"unknown\"}";
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+            log("api " + path + " failed: " + t);
+            return "{\"ok\":false,\"error\":" + JSONObject.quote(String.valueOf(t)) + "}";
+        }
     }
 }
