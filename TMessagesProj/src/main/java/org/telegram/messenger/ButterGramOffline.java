@@ -59,8 +59,155 @@ public class ButterGramOffline {
 
     // ---------------------------------------------------------------- persistence
 
-    private static SharedPreferences prefs() {
+    private static long activeId = -1;
+    private static boolean worldLoaded;
+
+    /** Data shared by every local account: gift catalog, badges, contacts, mini app token. */
+    private static SharedPreferences world() {
         return ApplicationLoader.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    private static long legacyId() {
+        return world().getLong("self_id", 1000000001L);
+    }
+
+    private static SharedPreferences prefsOf(long id) {
+        if (id == legacyId()) {
+            return world();
+        }
+        return ApplicationLoader.applicationContext.getSharedPreferences(PREFS + "_p" + id, Context.MODE_PRIVATE);
+    }
+
+    private static long activeProfile() {
+        return activeId < 0 ? legacyId() : activeId;
+    }
+
+    /** Data of the account that is active right now (profile, wallet, chats, own gifts). */
+    private static SharedPreferences prefs() {
+        return prefsOf(activeProfile());
+    }
+
+    private static JSONObject registry() {
+        JSONObject o;
+        try {
+            o = new JSONObject(world().getString("profiles", "{}"));
+        } catch (Exception e) {
+            o = new JSONObject();
+        }
+        try {
+            boolean has = false;
+            final java.util.Iterator<String> it = o.keys();
+            while (it.hasNext()) {
+                if (o.getLong(it.next()) == legacyId()) has = true;
+            }
+            if (!has) {
+                final String lp = world().getString("phone", "70000000000");
+                o.put(lp.isEmpty() ? "legacy" : lp, legacyId());
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+        return o;
+    }
+
+    private static boolean isProfile(long id) {
+        try {
+            final JSONObject o = registry();
+            final java.util.Iterator<String> it = o.keys();
+            while (it.hasNext()) {
+                if (o.getLong(it.next()) == id) return true;
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+        return false;
+    }
+
+    private static boolean isOtherProfile(long id) {
+        return id != selfId() && isProfile(id);
+    }
+
+    private static ArrayList<Long> allProfiles() {
+        final ArrayList<Long> out = new ArrayList<>();
+        try {
+            final JSONObject o = registry();
+            final java.util.Iterator<String> it = o.keys();
+            while (it.hasNext()) {
+                out.add(o.getLong(it.next()));
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+        java.util.Collections.sort(out);
+        return out;
+    }
+
+    private static long profileFor(String digits) {
+        try {
+            final JSONObject o = registry();
+            if (o.has(digits)) {
+                return o.getLong(digits);
+            }
+            long max = legacyId();
+            final java.util.Iterator<String> it = o.keys();
+            while (it.hasNext()) {
+                max = Math.max(max, o.getLong(it.next()));
+            }
+            final long id = max + 1;
+            o.put(digits, id);
+            world().edit().putString("profiles", o.toString()).apply();
+            prefsOf(id).edit().putString("phone", digits).putString("name", "Аккаунт " + (o.length() - 1)).apply();
+            log("new local account " + id + " for +" + digits);
+            return id;
+        } catch (Exception e) {
+            FileLog.e(e);
+            return legacyId();
+        }
+    }
+
+    private static long slotId(int account) {
+        final long v = world().getLong("slot_" + account, -1);
+        if (v >= 0) return v;
+        return account == 0 ? legacyId() : -1;
+    }
+
+    private static int slotOf(long profileId) {
+        for (int a = 0; a < 10; a++) {
+            if (slotId(a) == profileId && prefsOf(profileId).getBoolean("logged_in", false)) {
+                return a;
+            }
+        }
+        return -1;
+    }
+
+    private static void enterProfile(long id) {
+        synchronized (ButterGramOffline.class) {
+            if (activeId == id) {
+                return;
+            }
+            activeId = id;
+            records.clear();
+            myGifts.clear();
+            loaded = false;
+            load();
+        }
+    }
+
+    private static void enter(int account) {
+        synchronized (ButterGramOffline.class) {
+            long id = slotId(account);
+            if (id < 0) id = legacyId();
+            enterProfile(id);
+        }
+    }
+
+    private static void post(int account, Runnable r, long delay) {
+        Utilities.stageQueue.postRunnable(() -> {
+            synchronized (ButterGramOffline.class) {
+                enter(account);
+                r.run();
+            }
+        }, delay);
     }
 
     private static synchronized void load() {
@@ -90,8 +237,12 @@ public class ButterGramOffline {
         } catch (Exception e) {
             FileLog.e(e);
         }
-        loadCatalog();
-        loadPersons();
+        if (!worldLoaded) {
+            worldLoaded = true;
+            loadCatalog();
+            loadPersons();
+        }
+        loadMyGifts();
     }
 
     private static synchronized void save() {
@@ -134,7 +285,7 @@ public class ButterGramOffline {
     // ---------------------------------------------------------------- users
 
     private static long selfId() {
-        return prefs().getLong("self_id", 1000000001L);
+        return activeProfile();
     }
 
     private static TLRPC.TL_peerUser peer(long id) {
@@ -284,6 +435,9 @@ public class ButterGramOffline {
             to.add(personUser(p));
         }
         to.add(self(account));
+        for (long pid : allProfiles()) {
+            if (pid != selfId()) to.add(localUser(pid));
+        }
     }
 
     // ---------------------------------------------------------------- messages
@@ -440,6 +594,7 @@ public class ButterGramOffline {
     }
 
     private static void deliver(int account, Rec r, boolean unread) {
+        enter(account);
         final TL_update.TL_updateNewMessage un = new TL_update.TL_updateNewMessage();
         un.message = build(r, unread);
         un.pts = MessagesStorage.getInstance(account).getLastPtsValue() + 1;
@@ -453,7 +608,7 @@ public class ButterGramOffline {
     }
 
     private static void botSay(int account, String text) {
-        Utilities.stageQueue.postRunnable(() -> {
+        post(account, () -> {
             final Rec r = add(BOT_ID, false, text);
             deliver(account, r, true);
         }, 600);
@@ -461,7 +616,7 @@ public class ButterGramOffline {
 
     /** A message from the "Telegram" service account (777000). */
     private static void sysSay(int account, String text) {
-        Utilities.stageQueue.postRunnable(() -> {
+        post(account, () -> {
             final Rec r = add(SYS_ID, false, text);
             deliver(account, r, true);
         }, 300);
@@ -481,7 +636,10 @@ public class ButterGramOffline {
         TLObject res = null;
         TLRPC.TL_error err = null;
         try {
-            res = answer(account, req);
+            synchronized (ButterGramOffline.class) {
+                enter(account);
+                res = answer(account, req);
+            }
         } catch (IllegalStateException t) {
             final String m = t.getMessage();
             err = error(m != null && m.startsWith("ERR:") ? m.substring(4) : "OFFLINE_MODE");
@@ -514,7 +672,7 @@ public class ButterGramOffline {
     }
 
     private static boolean isSelfPeer(TLRPC.InputPeer p) {
-        return p instanceof TLRPC.TL_inputPeerSelf || (p instanceof TLRPC.TL_inputPeerUser && p.user_id == selfId());
+        return p instanceof TLRPC.TL_inputPeerSelf || (p instanceof TLRPC.TL_inputPeerUser && (p.user_id == selfId() || p.user_id == UserConfig.getInstance(acc()).getClientUserId()));
     }
 
     private static TLObject answer(int account, TLObject req) {
@@ -524,8 +682,7 @@ public class ButterGramOffline {
         if (req instanceof TLRPC.TL_auth_sendCode) {
             final String phone = ((TLRPC.TL_auth_sendCode) req).phone_number;
             final String digits = phone == null ? "" : phone.replaceAll("[^0-9]", "");
-            long id = 1000000000L + (digits.hashCode() & 0x7fffffffL) % 90000000L;
-            prefs().edit().putString("phone", digits).putLong("self_id", id).apply();
+            world().edit().putString("pend_" + account, digits).apply();
             final TLRPC.TL_auth_sentCode sent = new TLRPC.TL_auth_sentCode();
             sent.type = new TLRPC.TL_auth_sentCodeTypeApp();
             sent.type.length = CODE.length();
@@ -541,6 +698,10 @@ public class ButterGramOffline {
             if (!CODE.equals(code)) {
                 throw new IllegalStateException("ERR:PHONE_CODE_INVALID");
             }
+            final String pend = world().getString("pend_" + account, "");
+            final long pid = pend.isEmpty() ? activeProfile() : profileFor(pend);
+            world().edit().putLong("slot_" + account, pid).apply();
+            enter(account);
             final TLRPC.TL_auth_authorization a = new TLRPC.TL_auth_authorization();
             a.user = self(account);
             prefs().edit().putBoolean("logged_in", true).apply();
@@ -702,6 +863,8 @@ public class ButterGramOffline {
                 fatherCommand(account, mine.text);
             } else if (personById(to) != null) {
                 personReply(account, personById(to), mine.text);
+            } else if (isOtherProfile(to)) {
+                crossSend(account, mine);
             }
             return r;
         }
@@ -725,7 +888,7 @@ public class ButterGramOffline {
         }
         if (req instanceof TLRPC.TL_users_getFullUser) {
             final TLRPC.InputUser iu = ((TLRPC.TL_users_getFullUser) req).id;
-            final boolean isSelf = !(iu instanceof TLRPC.TL_inputUser) || iu.user_id == selfId();
+            final boolean isSelf = !(iu instanceof TLRPC.TL_inputUser) || iu.user_id == selfId() || iu.user_id == UserConfig.getInstance(account).getClientUserId();
             final TLRPC.User u = isSelf ? self(account) : userOf(iu.user_id);
             if (u == null) {
                 throw new IllegalStateException("ERR:USER_ID_INVALID");
@@ -780,6 +943,9 @@ public class ButterGramOffline {
             for (Person pp : persons) {
                 ids.add(pp.id);
             }
+            for (long pid : allProfiles()) {
+                if (pid != selfId()) ids.add(pid);
+            }
             for (long id : ids) {
                 final TLRPC.TL_contact c = new TLRPC.TL_contact();
                 c.user_id = id;
@@ -807,6 +973,9 @@ public class ButterGramOffline {
             ids.add(FATHER_ID);
             for (Person pp : persons) {
                 ids.add(pp.id);
+            }
+            for (long pid : allProfiles()) {
+                if (pid != selfId()) ids.add(pid);
             }
             for (long id : ids) {
                 final TLRPC.User u = userOf(id);
@@ -889,6 +1058,9 @@ public class ButterGramOffline {
                 mg.date = now();
                 mg.bd = random.nextInt(BACKDROPS.length);
                 giftMessage(account, target, true, mg, d);
+                if (isOtherProfile(target)) {
+                    crossGift(account, d, mg, target);
+                }
             }
             botSay(account, "Куплен подарок " + d.glyph + " " + d.title + " за " + cost + " ⭐" + (target == selfId() ? " — он в вашем профиле" : ""));
             final TLRPC.TL_payments_paymentResult pr = new TLRPC.TL_payments_paymentResult();
@@ -1100,6 +1272,20 @@ public class ButterGramOffline {
         String glyph = "🎁";
         String file = "";
         long upgrade;
+        int attrCounter;
+        final ArrayList<Attr> attrs = new ArrayList<>();
+    }
+
+    /** A custom look for upgraded gifts: kind 0 = model, 1 = pattern, 2 = backdrop. */
+    private static final class Attr {
+        long id;
+        int kind;
+        String name = "";
+        String file = "";
+        int center = 0x3b82f6;
+        int edge = 0x1e3a8a;
+        int pattern = 0x60a5fa;
+        int text = 0xffffff;
     }
 
     private static final class MyGift {
@@ -1157,7 +1343,7 @@ public class ButterGramOffline {
 
     private static void loadCatalog() {
         try {
-            final String ds = prefs().getString("defs", null);
+            final String ds = world().getString("defs", null);
             if (ds == null) {
                 long id = 7100000000L;
                 for (String[] sd : SEED) {
@@ -1183,9 +1369,44 @@ public class ButterGramOffline {
                     d.glyph = o.optString("glyph", "🎁");
                     d.file = o.optString("file", "");
                     d.upgrade = o.optLong("upgrade", 0);
+                    d.attrCounter = o.optInt("attrc", 0);
+                    final JSONArray aa = o.optJSONArray("attrs");
+                    if (aa != null) {
+                        for (int k = 0; k < aa.length(); k++) {
+                            final JSONObject ao = aa.getJSONObject(k);
+                            final Attr at = new Attr();
+                            at.id = ao.getLong("id");
+                            at.kind = ao.getInt("kind");
+                            at.name = ao.optString("name", "");
+                            at.file = ao.optString("file", "");
+                            at.center = ao.optInt("center", at.center);
+                            at.edge = ao.optInt("edge", at.edge);
+                            at.pattern = ao.optInt("pattern", at.pattern);
+                            at.text = ao.optInt("text", at.text);
+                            d.attrs.add(at);
+                        }
+                    }
                     defs.add(d);
                 }
             }
+            final JSONArray ba = new JSONArray(world().getString("badges", "[]"));
+            for (int i = 0; i < ba.length(); i++) {
+                final JSONObject o = ba.getJSONObject(i);
+                final Badge b = new Badge();
+                b.id = o.getLong("id");
+                b.title = o.getString("title");
+                b.desc = o.optString("desc", "");
+                b.glyph = o.optString("glyph", "✅");
+                b.file = o.optString("file", "");
+                badges.add(b);
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static void loadMyGifts() {
+        try {
             final JSONArray ma = new JSONArray(prefs().getString("mygifts", "[]"));
             for (int i = 0; i < ma.length(); i++) {
                 final JSONObject o = ma.getJSONObject(i);
@@ -1201,17 +1422,6 @@ public class ButterGramOffline {
                 m.comment = o.optString("comment", "");
                 m.hidden = o.optBoolean("hidden", false);
                 myGifts.add(m);
-            }
-            final JSONArray ba = new JSONArray(prefs().getString("badges", "[]"));
-            for (int i = 0; i < ba.length(); i++) {
-                final JSONObject o = ba.getJSONObject(i);
-                final Badge b = new Badge();
-                b.id = o.getLong("id");
-                b.title = o.getString("title");
-                b.desc = o.optString("desc", "");
-                b.glyph = o.optString("glyph", "✅");
-                b.file = o.optString("file", "");
-                badges.add(b);
             }
         } catch (Exception e) {
             FileLog.e(e);
@@ -1232,9 +1442,24 @@ public class ButterGramOffline {
                 o.put("glyph", d.glyph);
                 o.put("file", d.file);
                 o.put("upgrade", d.upgrade);
+                o.put("attrc", d.attrCounter);
+                final JSONArray aa = new JSONArray();
+                for (Attr at : d.attrs) {
+                    final JSONObject ao = new JSONObject();
+                    ao.put("id", at.id);
+                    ao.put("kind", at.kind);
+                    ao.put("name", at.name);
+                    ao.put("file", at.file);
+                    ao.put("center", at.center);
+                    ao.put("edge", at.edge);
+                    ao.put("pattern", at.pattern);
+                    ao.put("text", at.text);
+                    aa.put(ao);
+                }
+                o.put("attrs", aa);
                 arr.put(o);
             }
-            prefs().edit().putString("defs", arr.toString()).apply();
+            world().edit().putString("defs", arr.toString()).apply();
         } catch (Exception e) {
             FileLog.e(e);
         }
@@ -1275,7 +1500,7 @@ public class ButterGramOffline {
                 o.put("file", b.file);
                 arr.put(o);
             }
-            prefs().edit().putString("badges", arr.toString()).apply();
+            world().edit().putString("badges", arr.toString()).apply();
         } catch (Exception e) {
             FileLog.e(e);
         }
@@ -1396,11 +1621,26 @@ public class ButterGramOffline {
         for (Def d : defs) {
             if (d.id == id) return makeDoc(account, d.id, d.glyph, false, d.file);
             if (patternId(d) == id) return makeDoc(account, id, d.glyph, true, null);
+            for (Attr a : d.attrs) {
+                if (a.kind < 2 && attrDocId(d, a) == id) return makeDoc(account, id, d.glyph, a.kind == 1, a.file);
+            }
         }
         for (Badge b : badges) {
             if (b.id == id) return makeDoc(account, b.id, b.glyph, false, b.file);
         }
         return makeDoc(account, id, "⭐", false, null);
+    }
+
+    private static long attrDocId(Def d, Attr a) {
+        return 900000000000L + (d.id % 100000000L) * 1000 + (a.id % 1000);
+    }
+
+    private static Attr pickAttr(Def d, int kind, java.util.Random rr) {
+        final ArrayList<Attr> l = new ArrayList<>();
+        for (Attr a : d.attrs) {
+            if (a.kind == kind) l.add(a);
+        }
+        return l.isEmpty() ? null : l.get(rr.nextInt(l.size()));
     }
 
     private static long patternId(Def d) {
@@ -1451,24 +1691,48 @@ public class ButterGramOffline {
             g.released_by = peer(selfId());
         }
 
+        final java.util.Random rr = new java.util.Random(m.uid * 31 + m.num);
+        final Attr am = pickAttr(d, 0, rr);
+        final Attr ap = pickAttr(d, 1, rr);
+        final Attr ab = pickAttr(d, 2, rr);
+
         final TL_stars.starGiftAttributeModel model = new TL_stars.starGiftAttributeModel();
-        model.name = d.title;
-        model.document = makeDoc(account, d.id, d.glyph, false, d.file);
+        if (am != null) {
+            model.name = am.name;
+            model.document = makeDoc(account, attrDocId(d, am), d.glyph, false, am.file);
+        } else {
+            model.name = d.title;
+            model.document = makeDoc(account, d.id, d.glyph, false, d.file);
+        }
         g.attributes.add(model);
 
         final TL_stars.starGiftAttributePattern pat = new TL_stars.starGiftAttributePattern();
-        pat.name = "Sparkles";
-        pat.document = makeDoc(account, patternId(d), d.glyph, true, null);
+        if (ap != null) {
+            pat.name = ap.name;
+            pat.document = makeDoc(account, attrDocId(d, ap), d.glyph, true, ap.file);
+        } else {
+            pat.name = "Sparkles";
+            pat.document = makeDoc(account, patternId(d), d.glyph, true, null);
+        }
         g.attributes.add(pat);
 
         final int[] c = BACKDROPS[Math.abs(m.bd) % BACKDROPS.length];
         final TL_stars.starGiftAttributeBackdrop bd = new TL_stars.starGiftAttributeBackdrop();
-        bd.name = "Backdrop " + (Math.abs(m.bd) % BACKDROPS.length + 1);
-        bd.backdrop_id = Math.abs(m.bd) % BACKDROPS.length;
-        bd.center_color = c[0];
-        bd.edge_color = c[1];
-        bd.pattern_color = c[2];
-        bd.text_color = 0xFFFFFF;
+        if (ab != null) {
+            bd.name = ab.name;
+            bd.backdrop_id = (int) (ab.id % 100000) + 100;
+            bd.center_color = ab.center;
+            bd.edge_color = ab.edge;
+            bd.pattern_color = ab.pattern;
+            bd.text_color = ab.text;
+        } else {
+            bd.name = "Backdrop " + (Math.abs(m.bd) % BACKDROPS.length + 1);
+            bd.backdrop_id = Math.abs(m.bd) % BACKDROPS.length;
+            bd.center_color = c[0];
+            bd.edge_color = c[1];
+            bd.pattern_color = c[2];
+            bd.text_color = 0xFFFFFF;
+        }
         g.attributes.add(bd);
         return g;
     }
@@ -1517,8 +1781,12 @@ public class ButterGramOffline {
 
     // ---------------------------------------------------------------- avatars
 
+    private static SharedPreferences avaPrefs(long uid) {
+        return isProfile(uid) ? prefsOf(uid) : world();
+    }
+
     private static long avaId(long uid) {
-        return prefs().getLong("ava_" + uid, 0);
+        return avaPrefs(uid).getLong("ava_" + uid, 0);
     }
 
     private static File avaFile(long uid) {
@@ -1593,7 +1861,7 @@ public class ButterGramOffline {
             writeJpeg(scaled(full, 800), big);
             final File small = new File(dir(), "ava_" + uid + "_s.jpg");
             writeJpeg(scaled(full, 160), small);
-            prefs().edit().putLong("ava_" + uid, pid).apply();
+            avaPrefs(uid).edit().putLong("ava_" + uid, pid).apply();
             final TLRPC.TL_fileLocationToBeDeprecated lb = new TLRPC.TL_fileLocationToBeDeprecated();
             lb.volume_id = -pid;
             lb.local_id = 'c';
@@ -1619,7 +1887,7 @@ public class ButterGramOffline {
     }
 
     private static void clearAvatar(int account, long uid) {
-        prefs().edit().remove("ava_" + uid).apply();
+        avaPrefs(uid).edit().remove("ava_" + uid).apply();
         avaFile(uid).delete();
         pushUser(account, uid);
     }
@@ -2045,8 +2313,8 @@ public class ButterGramOffline {
                 }
                 try {
                     final Def d = new Def();
-                    d.id = 7200000000L + prefs().getInt("def_counter", 0);
-                    prefs().edit().putInt("def_counter", prefs().getInt("def_counter", 0) + 1).apply();
+                    d.id = 7200000000L + world().getInt("def_counter", 0);
+                    world().edit().putInt("def_counter", world().getInt("def_counter", 0) + 1).apply();
                     d.title = a[0].trim();
                     d.supply = Integer.parseInt(a[1].trim());
                     d.price = Long.parseLong(a[2].trim());
@@ -2126,8 +2394,8 @@ public class ButterGramOffline {
                     break;
                 }
                 final Badge b = new Badge();
-                b.id = 7300000000L + prefs().getInt("badge_counter", 0);
-                prefs().edit().putInt("badge_counter", prefs().getInt("badge_counter", 0) + 1).apply();
+                b.id = 7300000000L + world().getInt("badge_counter", 0);
+                world().edit().putInt("badge_counter", world().getInt("badge_counter", 0) + 1).apply();
                 b.title = a[0].trim();
                 b.desc = a.length > 1 ? a[1].trim() : b.title;
                 if (a.length > 2 && !a[2].trim().isEmpty()) {
@@ -2309,6 +2577,10 @@ public class ButterGramOffline {
     }
 
     private static void afterMedia(int account, Rec rec) {
+        if (isOtherProfile(rec.peer)) {
+            crossSend(account, rec);
+            return;
+        }
         if (rec.peer != BOT_ID || rec.mpath.isEmpty()) {
             return;
         }
@@ -2317,7 +2589,7 @@ public class ButterGramOffline {
     }
 
     private static void welcome(int account) {
-        Utilities.stageQueue.postRunnable(() -> welcomeNow(account), 2500);
+        post(account, () -> welcomeNow(account), 2500);
     }
 
     private static void welcomeNow(int account) {
@@ -2356,16 +2628,16 @@ public class ButterGramOffline {
 
     private static String studioUrl() {
         final int port = ButterGramStudio.start();
-        String k = prefs().getString("studio_token", "");
+        String k = world().getString("studio_token", "");
         if (k.isEmpty()) {
             k = Long.toHexString(random.nextLong() & Long.MAX_VALUE);
-            prefs().edit().putString("studio_token", k).apply();
+            world().edit().putString("studio_token", k).apply();
         }
         return "http://127.0.0.1:" + port + "/?k=" + k;
     }
 
     static boolean checkToken(String k) {
-        final String t = prefs().getString("studio_token", "");
+        final String t = world().getString("studio_token", "");
         return !t.isEmpty() && t.equals(k);
     }
 
@@ -2377,6 +2649,18 @@ public class ButterGramOffline {
                 FileLog.e(t);
             }
         });
+    }
+
+    private static int colorOf(String hex) {
+        try {
+            return Integer.parseInt(hex.replace("#", ""), 16) & 0xffffff;
+        } catch (Exception e) {
+            return 0x808080;
+        }
+    }
+
+    private static String hexOf(int c) {
+        return String.format(java.util.Locale.US, "#%06x", c & 0xffffff);
     }
 
     private static void purge(int account, Def d) {
@@ -2423,6 +2707,19 @@ public class ButterGramOffline {
             j.put("issuer", d.issuer);
             j.put("glyph", d.glyph);
             j.put("upgrade", d.upgrade);
+            final JSONArray aj = new JSONArray();
+            for (Attr at : d.attrs) {
+                final JSONObject ao = new JSONObject();
+                ao.put("id", at.id);
+                ao.put("kind", at.kind);
+                ao.put("name", at.name);
+                ao.put("center", hexOf(at.center));
+                ao.put("edge", hexOf(at.edge));
+                ao.put("pattern", hexOf(at.pattern));
+                ao.put("text", hexOf(at.text));
+                aj.put(ao);
+            }
+            j.put("attrs", aj);
             j.put("file", !d.file.isEmpty());
             g.put(j);
         }
@@ -2458,6 +2755,19 @@ public class ButterGramOffline {
         c.put("phone", prefs().getString("coll_phone", ""));
         o.put("coll", c);
         o.put("people", peopleJson());
+        final JSONArray accs = new JSONArray();
+        for (long pid : allProfiles()) {
+            final SharedPreferences pp = prefsOf(pid);
+            final JSONObject j = new JSONObject();
+            j.put("id", pid);
+            j.put("name", (pp.getString("name", "ButterGram") + " " + pp.getString("lastname", "")).trim());
+            j.put("username", pp.getString("username", ""));
+            j.put("phone", pp.getString("phone", ""));
+            j.put("me", pid == selfId());
+            j.put("online", slotOf(pid) >= 0);
+            accs.put(j);
+        }
+        o.put("accounts", accs);
         final JSONArray lg = new JSONArray();
         synchronized (ButterGramOffline.class) {
             for (String s : LOGS) {
@@ -2469,9 +2779,10 @@ public class ButterGramOffline {
     }
 
     /** Called by the local web server for the Gift Studio mini app. Returns a JSON string. */
-    static String api(String method, String path, String query, byte[] body) {
-        load();
+    static synchronized String api(String method, String path, String query, byte[] body) {
         final int account = acc();
+        enter(account);
+        load();
         try {
             if (path.equals("/api/state")) {
                 return stateJson().toString();
@@ -2489,6 +2800,25 @@ public class ButterGramOffline {
                 final String kind = q.get("kind");
                 final long id = Long.parseLong(q.get("id"));
                 final String nm = q.get("name");
+                if ("model".equals(kind) || "pattern".equals(kind)) {
+                    final Def d = defById(id);
+                    if (d == null) return "{\"ok\":false,\"error\":\"no gift\"}";
+                    final Attr a = new Attr();
+                    a.id = d.attrCounter++;
+                    a.kind = "model".equals(kind) ? 0 : 1;
+                    final String lb = q.get("label");
+                    a.name = lb == null || lb.isEmpty() ? (a.kind == 0 ? "Model " : "Pattern ") + (a.id + 1) : lb;
+                    final File of = new File(dir(), "attr_" + id + "_" + a.id + extOf(nm));
+                    try (FileOutputStream os = new FileOutputStream(of)) {
+                        os.write(body);
+                    }
+                    a.file = of.getAbsolutePath();
+                    d.attrs.add(a);
+                    saveDefs();
+                    refreshGifts(account);
+                    log("mini app: " + kind + " '" + a.name + "' for gift " + id);
+                    return "{\"ok\":true}";
+                }
                 final File out = new File(dir(), (kind + "_" + id) + extOf(nm));
                 try (FileOutputStream os = new FileOutputStream(out)) {
                     os.write(body);
@@ -2522,8 +2852,8 @@ public class ButterGramOffline {
                     final boolean isNew = d == null;
                     if (isNew) {
                         d = new Def();
-                        d.id = 7200000000L + prefs().getInt("def_counter", 0);
-                        prefs().edit().putInt("def_counter", prefs().getInt("def_counter", 0) + 1).apply();
+                        d.id = 7200000000L + world().getInt("def_counter", 0);
+                        world().edit().putInt("def_counter", world().getInt("def_counter", 0) + 1).apply();
                     }
                     final String oldGlyph = d.glyph;
                     d.title = in.optString("title", d.title).trim();
@@ -2575,8 +2905,8 @@ public class ButterGramOffline {
                     Badge b = in.optLong("id", 0) != 0 ? badgeById(in.getLong("id")) : null;
                     if (b == null) {
                         b = new Badge();
-                        b.id = 7300000000L + prefs().getInt("badge_counter", 0);
-                        prefs().edit().putInt("badge_counter", prefs().getInt("badge_counter", 0) + 1).apply();
+                        b.id = 7300000000L + world().getInt("badge_counter", 0);
+                        world().edit().putInt("badge_counter", world().getInt("badge_counter", 0) + 1).apply();
                         badges.add(b);
                     }
                     b.title = in.optString("title", b.title).trim();
@@ -2684,6 +3014,31 @@ public class ButterGramOffline {
                     }
                     return setAvatar(account, uid, tmp) ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"bad image\"}";
                 }
+                case "/api/attr/backdrop": {
+                    final Def d = defById(in.getLong("id"));
+                    if (d == null) return "{\"ok\":false,\"error\":\"no gift\"}";
+                    final Attr a = new Attr();
+                    a.id = d.attrCounter++;
+                    a.kind = 2;
+                    a.name = in.optString("name", "").isEmpty() ? "Backdrop " + (a.id + 1) : in.getString("name");
+                    a.center = colorOf(in.optString("center", "#3b82f6"));
+                    a.edge = colorOf(in.optString("edge", "#1e3a8a"));
+                    a.pattern = colorOf(in.optString("pattern", "#60a5fa"));
+                    a.text = colorOf(in.optString("text", "#ffffff"));
+                    d.attrs.add(a);
+                    saveDefs();
+                    refreshGifts(account);
+                    return "{\"ok\":true}";
+                }
+                case "/api/attr/del": {
+                    final Def d = defById(in.getLong("id"));
+                    if (d == null) return "{\"ok\":false,\"error\":\"no gift\"}";
+                    final long aid = in.getLong("aid");
+                    d.attrs.removeIf(x -> x.id == aid);
+                    saveDefs();
+                    refreshGifts(account);
+                    return "{\"ok\":true}";
+                }
                 case "/api/wallet": {
                     final JSONObject o = new JSONObject();
                     o.put("stars", prefs().getLong("stars", 100000L));
@@ -2756,7 +3111,7 @@ public class ButterGramOffline {
 
     private static void loadPersons() {
         try {
-            final JSONArray arr = new JSONArray(prefs().getString("persons", "[]"));
+            final JSONArray arr = new JSONArray(world().getString("persons", "[]"));
             for (int i = 0; i < arr.length(); i++) {
                 final JSONObject o = arr.getJSONObject(i);
                 final Person p = new Person();
@@ -2792,7 +3147,7 @@ public class ButterGramOffline {
                 o.put("premium", p.premium);
                 arr.put(o);
             }
-            prefs().edit().putString("persons", arr.toString()).apply();
+            world().edit().putString("persons", arr.toString()).apply();
         } catch (Exception e) {
             FileLog.e(e);
         }
@@ -2813,8 +3168,8 @@ public class ButterGramOffline {
     }
 
     private static long newPersonId() {
-        final long id = 8000000001L + prefs().getInt("person_counter", 0);
-        prefs().edit().putInt("person_counter", prefs().getInt("person_counter", 0) + 1).apply();
+        final long id = 8000000001L + world().getInt("person_counter", 0);
+        world().edit().putInt("person_counter", world().getInt("person_counter", 0) + 1).apply();
         return id;
     }
 
@@ -2858,7 +3213,79 @@ public class ButterGramOffline {
         if (id == SYS_ID) return sysUser();
         if (id == FATHER_ID) return fatherUser();
         final Person p = personById(id);
-        return p == null ? null : personUser(p);
+        if (p != null) return personUser(p);
+        if (isOtherProfile(id)) return localUser(id);
+        return null;
+    }
+
+    /** Another local account, shown to the active one as an ordinary user. */
+    private static TLRPC.TL_user localUser(long id) {
+        final SharedPreferences pp = prefsOf(id);
+        final TLRPC.TL_user u = new TLRPC.TL_user();
+        u.id = id;
+        u.access_hash = 1;
+        u.first_name = pp.getString("name", "ButterGram");
+        final String ln = pp.getString("lastname", "");
+        u.last_name = ln.isEmpty() ? null : ln;
+        final String un = pp.getString("username", "");
+        u.username = un.isEmpty() ? null : un;
+        u.verified = pp.getBoolean("verified", false);
+        u.premium = pp.getBoolean("premium", false);
+        u.contact = true;
+        u.photo = profilePhotoOf(id);
+        u.status = new TLRPC.TL_userStatusRecently();
+        fixFlags(u);
+        return u;
+    }
+
+    private static void crossSend(int account, Rec mine) {
+        final long from = selfId();
+        final long to = mine.peer;
+        Utilities.stageQueue.postRunnable(() -> {
+            synchronized (ButterGramOffline.class) {
+                try {
+                    enterProfile(to);
+                    final Rec r = add(from, false, mine.text);
+                    r.mkind = mine.mkind;
+                    r.mpath = mine.mpath;
+                    r.mname = mine.mname;
+                    r.mmime = mine.mmime;
+                    r.mw = mine.mw;
+                    r.mh = mine.mh;
+                    r.mid = mine.mid;
+                    save();
+                    final int slot = slotOf(to);
+                    log("local message " + from + " -> " + to + " slot " + slot);
+                    if (slot >= 0) {
+                        deliver(slot, r, true);
+                    }
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                    log("crossSend failed: " + t);
+                } finally {
+                    enter(account);
+                }
+            }
+        }, 150);
+    }
+
+    private static void crossGift(int account, Def d, MyGift mg, long to) {
+        final long from = selfId();
+        Utilities.stageQueue.postRunnable(() -> {
+            synchronized (ButterGramOffline.class) {
+                try {
+                    enterProfile(to);
+                    final int slot = slotOf(to);
+                    if (slot >= 0) {
+                        addMyGift(slot, d, false, false, from, mg.comment, mg.hidden);
+                    }
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                } finally {
+                    enter(account);
+                }
+            }
+        }, 300);
     }
 
     private static long toId(TLRPC.InputPeer p) {
@@ -2868,7 +3295,7 @@ public class ButterGramOffline {
     }
 
     private static void say(int account, long peerId, String text, int delay) {
-        Utilities.stageQueue.postRunnable(() -> {
+        post(account, () -> {
             final Rec r = add(peerId, false, text);
             deliver(account, r, true);
         }, delay);
@@ -3073,19 +3500,21 @@ public class ButterGramOffline {
         r.mmime = m.comment == null ? "" : m.comment;
         r.mpath = m.hidden ? "h" : "";
         save();
-        Utilities.stageQueue.postRunnable(() -> deliver(account, r, !out), 400);
+        post(account, () -> deliver(account, r, !out), 400);
     }
 
-    public static boolean wasLoggedIn() {
-        return ENABLED && prefs().getBoolean("logged_in", false);
+    public static boolean wasLoggedIn(int account) {
+        if (!ENABLED) return false;
+        final long id = slotId(account);
+        return id >= 0 && prefsOf(id).getBoolean("logged_in", false);
     }
 
     /** Rebuilds the logged-in user when the saved session could not be restored after a restart. */
-    public static TLRPC.User restoreUser() {
-        if (!wasLoggedIn()) {
+    public static TLRPC.User restoreUser(int account) {
+        if (!wasLoggedIn(account)) {
             return null;
         }
-        load();
+        enter(account);
         final TLRPC.TL_user u = new TLRPC.TL_user();
         u.id = selfId();
         u.access_hash = 1;
@@ -3103,6 +3532,9 @@ public class ButterGramOffline {
         if (u.equalsIgnoreCase("BotFather")) return fatherUser();
         final Person p = personByUsername(u);
         if (p != null) return personUser(p);
+        for (long pid : allProfiles()) {
+            if (pid != selfId() && prefsOf(pid).getString("username", "").equalsIgnoreCase(u)) return localUser(pid);
+        }
         final String mine = prefs().getString("username", "");
         if (!mine.isEmpty() && mine.equalsIgnoreCase(u)) return self(acc());
         for (String c : collUsernames()) {
