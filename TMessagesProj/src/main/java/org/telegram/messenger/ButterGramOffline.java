@@ -190,6 +190,7 @@ public class ButterGramOffline {
             records.clear();
             myGifts.clear();
             chats.clear();
+            stories.clear();
             loaded = false;
             load();
         }
@@ -247,6 +248,7 @@ public class ButterGramOffline {
         }
         loadMyGifts();
         loadChats();
+        loadStories();
     }
 
     private static synchronized void save() {
@@ -385,6 +387,7 @@ public class ButterGramOffline {
         u.fake = prefs().getBoolean("fake", false);
         u.bot_verification_icon = hasBadge ? badge : 0;
         u.photo = profilePhotoOf(selfId());
+        u.emoji_status = emojiStatusOf();
         final String un = prefs().getString("username", "");
         u.username = un.isEmpty() ? null : un;
         u.usernames = new ArrayList<>();
@@ -683,6 +686,20 @@ public class ButterGramOffline {
         return e;
     }
 
+    /** Neutral reply for requests nobody handles: tries the usual empty answers (true / empty list / no changes). */
+    private static TLObject defaultAnswer(TLObject req) {
+        final int[] ctors = {0x997275b5, 0x1cb5c415, 0xe317af7e};
+        for (int c : ctors) {
+            try {
+                final org.telegram.tgnet.SerializedData sd = new org.telegram.tgnet.SerializedData(new byte[8]);
+                final TLObject o = req.deserializeResponse(sd, c, false);
+                if (o != null) return o;
+            } catch (Throwable ignore) {
+            }
+        }
+        return null;
+    }
+
     /** @return true when the request was answered here (always, in offline mode). */
     public static boolean intercept(int account, TLObject req, RequestDelegate cb, RequestDelegateTimestamp cbt) {
         TLObject res = null;
@@ -700,8 +717,13 @@ public class ButterGramOffline {
             log("EXC in " + req.getClass().getSimpleName() + ": " + t);
         }
         if (res == null && err == null) {
-            log("unhandled " + req.getClass().getSimpleName());
-            err = error("OFFLINE_MODE");
+            res = defaultAnswer(req);
+            if (res != null) {
+                log("default answer for " + req.getClass().getSimpleName() + " -> " + res.getClass().getSimpleName());
+            } else {
+                log("unhandled " + req.getClass().getSimpleName());
+                err = error("OFFLINE_MODE");
+            }
         } else if (err != null) {
             log(req.getClass().getSimpleName() + " -> " + err.text);
         }
@@ -734,6 +756,10 @@ public class ButterGramOffline {
         final TLObject chatRes = answerChat(account, req);
         if (chatRes != null) {
             return chatRes;
+        }
+        final TLObject storyRes = answerStory(account, req);
+        if (storyRes != null) {
+            return storyRes;
         }
         if (req instanceof TLRPC.TL_auth_sendCode) {
             final String phone = ((TLRPC.TL_auth_sendCode) req).phone_number;
@@ -1140,7 +1166,10 @@ public class ButterGramOffline {
                 final MyGift mg = addMyGift(account, d, false, false, 0, cmt, ig.hide_name);
                 if (ig.include_upgrade && d.upgrade > 0) {
                     mg.unique = true;
-                    mg.pinned = true;
+                    mg.keep = ig.keep_original_details;
+                    d.upgraded++;
+                    mg.num = d.upgraded;
+                    saveDefs();
                     saveMyGifts();
                 }
             } else {
@@ -1216,7 +1245,11 @@ public class ButterGramOffline {
                 if (x.mid == m.uid && x.mkind.equals("sgift")) orig = x;
             }
             m.unique = true;
-            m.pinned = true;
+            m.pinned = false;
+            m.keep = ((TL_stars.upgradeStarGift) req).keep_original_details;
+            d.upgraded++;
+            m.num = d.upgraded;
+            saveDefs();
             saveMyGifts();
             final Rec r = add(orig == null ? selfId() : orig.peer, orig == null || orig.out, "");
             r.mkind = "ugift";
@@ -1308,10 +1341,113 @@ public class ButterGramOffline {
             clearAvatar(account, selfId());
             return new org.telegram.tgnet.Vector<TLRPC.Document>(TLRPC.Document::TLdeserialize);
         }
+        if (req instanceof TL_stars.saveStarGift) {
+            final TL_stars.saveStarGift q = (TL_stars.saveStarGift) req;
+            final MyGift mg = giftByInput(q.stargift);
+            if (mg != null) {
+                mg.unsaved = q.unsave;
+                if (q.unsave) mg.pinned = false;
+                saveMyGifts();
+                refreshGifts(account);
+            }
+            return new TLRPC.TL_boolTrue();
+        }
+        if (req instanceof TL_stars.toggleStarGiftsPinnedToTop) {
+            for (MyGift x : myGifts) x.pinned = false;
+            int i = 0;
+            for (TL_stars.InputSavedStarGift in : ((TL_stars.toggleStarGiftsPinnedToTop) req).stargift) {
+                final MyGift mg = giftByInput(in);
+                if (mg != null) {
+                    mg.pinned = true;
+                    mg.pin = i++;
+                }
+            }
+            saveMyGifts();
+            refreshGifts(account);
+            return new TLRPC.TL_boolTrue();
+        }
+        if (req instanceof TL_stars.convertStarGift) {
+            final MyGift mg = giftByInput(((TL_stars.convertStarGift) req).stargift);
+            final Def d = mg == null ? null : defById(mg.def);
+            if (mg == null || d == null || mg.unique) {
+                throw new IllegalStateException("ERR:STARGIFT_ID_INVALID");
+            }
+            final long gain = Math.max(1, d.price * 8 / 10);
+            setStars(account, prefs().getLong("stars", 100000L) + gain);
+            tx(account, gain, false, "Продажа подарка", d.title, selfId());
+            myGifts.remove(mg);
+            saveMyGifts();
+            refreshGifts(account);
+            return new TLRPC.TL_boolTrue();
+        }
+        if (req instanceof org.telegram.tgnet.tl.TL_account.updateEmojiStatus) {
+            final TLRPC.EmojiStatus es = ((org.telegram.tgnet.tl.TL_account.updateEmojiStatus) req).emoji_status;
+            try {
+                final JSONObject o = new JSONObject();
+                if (es instanceof TLRPC.TL_emojiStatusCollectible) {
+                    final TLRPC.TL_emojiStatusCollectible c = (TLRPC.TL_emojiStatusCollectible) es;
+                    o.put("k", "col");
+                    o.put("cid", c.collectible_id);
+                    o.put("doc", c.document_id);
+                    o.put("title", c.title == null ? "" : c.title);
+                    o.put("slug", c.slug == null ? "" : c.slug);
+                    o.put("pdoc", c.pattern_document_id);
+                    o.put("c1", c.center_color);
+                    o.put("c2", c.edge_color);
+                    o.put("c3", c.pattern_color);
+                    o.put("c4", c.text_color);
+                    o.put("until", c.until);
+                    prefs().edit().putString("emoji_status", o.toString()).apply();
+                } else if (es instanceof TLRPC.TL_emojiStatus) {
+                    o.put("k", "doc");
+                    o.put("doc", ((TLRPC.TL_emojiStatus) es).document_id);
+                    o.put("until", ((TLRPC.TL_emojiStatus) es).until);
+                    prefs().edit().putString("emoji_status", o.toString()).apply();
+                } else {
+                    prefs().edit().remove("emoji_status").apply();
+                }
+            } catch (Exception e) {
+                FileLog.e(e);
+            }
+            pushUser(account, selfId());
+            return new TLRPC.TL_boolTrue();
+        }
+        if (req instanceof TLRPC.TL_help_getAppConfig) {
+            final TLRPC.TL_help_appConfig r = new TLRPC.TL_help_appConfig();
+            r.hash = 1;
+            final TLRPC.TL_jsonObject jo = new TLRPC.TL_jsonObject();
+            final TLRPC.TL_jsonObjectValue a = new TLRPC.TL_jsonObjectValue();
+            a.key = "stars_purchase_blocked";
+            final TLRPC.TL_jsonBool fb = new TLRPC.TL_jsonBool();
+            fb.value = false;
+            a.value = fb;
+            jo.value.add(a);
+            final TLRPC.TL_jsonObjectValue b = new TLRPC.TL_jsonObjectValue();
+            b.key = "stargifts_blocked";
+            b.value = fb;
+            jo.value.add(b);
+            final TLRPC.TL_jsonObjectValue c = new TLRPC.TL_jsonObjectValue();
+            c.key = "stories_posting";
+            final TLRPC.TL_jsonString js = new TLRPC.TL_jsonString();
+            js.value = "enabled";
+            c.value = js;
+            jo.value.add(c);
+            r.config = jo;
+            return r;
+        }
         if (req instanceof TL_stars.getSavedStarGifts) {
             final TL_stars.TL_payments_savedStarGifts r = new TL_stars.TL_payments_savedStarGifts();
             if (isSelfPeer(((TL_stars.getSavedStarGifts) req).peer)) {
-                r.gifts.addAll(savedGifts(account));
+                final TL_stars.getSavedStarGifts gq = (TL_stars.getSavedStarGifts) req;
+                for (TL_stars.SavedStarGift sg : savedGifts(account)) {
+                    final boolean uq = sg.gift instanceof TL_stars.TL_starGiftUnique;
+                    if (gq.exclude_unsaved && sg.unsaved) continue;
+                    if (gq.exclude_saved && !sg.unsaved) continue;
+                    if (gq.exclude_unique && uq) continue;
+                    if (gq.exclude_upgradable && sg.can_upgrade) continue;
+                    if (gq.exclude_unupgradable && !sg.can_upgrade) continue;
+                    r.gifts.add(sg);
+                }
             }
             r.count = r.gifts.size();
             log("getSavedStarGifts -> " + r.count);
@@ -1369,6 +1505,7 @@ public class ButterGramOffline {
         String file = "";
         long upgrade;
         int attrCounter;
+        int upgraded;
         final ArrayList<Attr> attrs = new ArrayList<>();
     }
 
@@ -1395,6 +1532,9 @@ public class ButterGramOffline {
         long from;
         String comment = "";
         boolean hidden;
+        boolean unsaved;
+        boolean keep;
+        int pin;
     }
 
     private static final class Badge {
@@ -1466,6 +1606,7 @@ public class ButterGramOffline {
                     d.file = o.optString("file", "");
                     d.upgrade = o.optLong("upgrade", 0);
                     d.attrCounter = o.optInt("attrc", 0);
+                    d.upgraded = o.optInt("upgraded", 0);
                     final JSONArray aa = o.optJSONArray("attrs");
                     if (aa != null) {
                         for (int k = 0; k < aa.length(); k++) {
@@ -1517,6 +1658,9 @@ public class ButterGramOffline {
                 m.from = o.optLong("from", 0);
                 m.comment = o.optString("comment", "");
                 m.hidden = o.optBoolean("hidden", false);
+                m.unsaved = o.optBoolean("unsaved", false);
+                m.keep = o.optBoolean("keep", false);
+                m.pin = o.optInt("pin", 0);
                 myGifts.add(m);
             }
         } catch (Exception e) {
@@ -1539,6 +1683,7 @@ public class ButterGramOffline {
                 o.put("file", d.file);
                 o.put("upgrade", d.upgrade);
                 o.put("attrc", d.attrCounter);
+                o.put("upgraded", d.upgraded);
                 final JSONArray aa = new JSONArray();
                 for (Attr at : d.attrs) {
                     final JSONObject ao = new JSONObject();
@@ -1576,6 +1721,9 @@ public class ButterGramOffline {
                 o.put("from", m.from);
                 o.put("comment", m.comment);
                 o.put("hidden", m.hidden);
+                o.put("unsaved", m.unsaved);
+                o.put("keep", m.keep);
+                o.put("pin", m.pin);
                 arr.put(o);
             }
             prefs().edit().putString("mygifts", arr.toString()).apply();
@@ -1653,7 +1801,7 @@ public class ButterGramOffline {
             if (lower.endsWith(".tgs")) {
                 ext = "tgs";
                 d.mime_type = "application/x-tgsticker";
-            } else if (lower.endsWith(".webp")) {
+            } else {
                 ext = "webp";
                 d.mime_type = "image/webp";
             }
@@ -1680,15 +1828,28 @@ public class ButterGramOffline {
         try {
             final File out = FileLoader.getInstance(account).getPathToAttach(d, true);
             out.getParentFile().mkdirs();
-            if (!out.exists() || out.length() == 0) {
+            final boolean stale = src != null && out.exists() && out.lastModified() < src.lastModified();
+            if (!out.exists() || out.length() == 0 || stale) {
                 if (src != null) {
-                    try (FileInputStream in = new FileInputStream(src); FileOutputStream os = new FileOutputStream(out)) {
-                        final byte[] buf = new byte[16384];
-                        int n;
-                        while ((n = in.read(buf)) > 0) {
-                            os.write(buf, 0, n);
+                    final boolean isTgs = src.getName().toLowerCase().endsWith(".tgs");
+                    final boolean isWebp = src.getName().toLowerCase().endsWith(".webp");
+                    final Bitmap decoded = isTgs || isWebp ? null : android.graphics.BitmapFactory.decodeFile(src.getAbsolutePath());
+                    if (decoded != null) {
+                        final float k = Math.min(1f, 512f / Math.max(decoded.getWidth(), decoded.getHeight()));
+                        final Bitmap sc = k < 1f ? Bitmap.createScaledBitmap(decoded, Math.max(1, Math.round(decoded.getWidth() * k)), Math.max(1, Math.round(decoded.getHeight() * k)), true) : decoded;
+                        try (FileOutputStream os = new FileOutputStream(out)) {
+                            sc.compress(android.os.Build.VERSION.SDK_INT >= 30 ? Bitmap.CompressFormat.WEBP_LOSSLESS : Bitmap.CompressFormat.WEBP, 100, os);
+                        }
+                    } else {
+                        try (FileInputStream in = new FileInputStream(src); FileOutputStream os = new FileOutputStream(out)) {
+                            final byte[] buf = new byte[16384];
+                            int n;
+                            while ((n = in.read(buf)) > 0) {
+                                os.write(buf, 0, n);
+                            }
                         }
                     }
+                    copyFile(out, FileLoader.getInstance(account).getPathToAttach(d, false));
                 } else {
                     final Bitmap bmp = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888);
                     final Canvas c = new Canvas(bmp);
@@ -1736,6 +1897,25 @@ public class ButterGramOffline {
         for (Attr a : d.attrs) {
             if (a.kind == kind) l.add(a);
         }
+        if (l.isEmpty() && kind == 2) {
+            // shared library: gifts without own backdrops get one of the built-in presets
+            final String[][] P = {
+                    {"Cherry", "#e8566a", "#a3243b", "#ff9aa8"}, {"Ocean", "#3aa6e8", "#1b5e9e", "#8fd3ff"},
+                    {"Emerald", "#3fbf84", "#15724a", "#8ff0c0"}, {"Amethyst", "#a06be8", "#5a2da3", "#cfa8ff"},
+                    {"Gold", "#e8b83a", "#9a6a12", "#ffe08a"}, {"Onyx", "#4a4f5a", "#14161b", "#9aa3b5"},
+                    {"Sunset", "#f2884b", "#b0391d", "#ffc08f"}, {"Mint", "#5fd6c8", "#1d7f78", "#b4fff6"},
+                    {"Rose", "#f27fb2", "#a8336a", "#ffc2de"}, {"Sky", "#6fa8f5", "#2a4fa8", "#bcd6ff"}};
+            final int i = rr.nextInt(P.length);
+            final Attr a = new Attr();
+            a.id = 500 + i;
+            a.kind = 2;
+            a.name = P[i][0];
+            a.center = colorOf(P[i][1]);
+            a.edge = colorOf(P[i][2]);
+            a.pattern = colorOf(P[i][3]);
+            a.text = colorOf("#ffffff");
+            return a;
+        }
         return l.isEmpty() ? null : l.get(rr.nextInt(l.size()));
     }
 
@@ -1779,7 +1959,7 @@ public class ButterGramOffline {
         g.num = m.num;
         g.slug = d.title.replace(" ", "") + "-" + m.num;
         g.owner_id = peer(selfId());
-        g.availability_issued = Math.max(m.num, d.sold);
+        g.availability_issued = Math.max(m.num, d.upgraded);
         g.availability_total = d.supply > 0 ? d.supply : 100000;
         if ("bot".equals(d.issuer)) {
             g.released_by = peer(BOT_ID);
@@ -1830,11 +2010,25 @@ public class ButterGramOffline {
             bd.text_color = 0xFFFFFF;
         }
         g.attributes.add(bd);
+        if (m.keep) {
+            final TL_stars.starGiftAttributeOriginalDetails od = new TL_stars.starGiftAttributeOriginalDetails();
+            od.sender_id = peer(m.from == 0 ? selfId() : m.from);
+            od.flags |= 1;
+            od.recipient_id = peer(selfId());
+            od.date = m.date;
+            if (m.comment != null && !m.comment.isEmpty()) {
+                od.message = new TLRPC.TL_textWithEntities();
+                od.message.text = m.comment;
+                od.flags |= 2;
+            }
+            g.attributes.add(od);
+        }
         return g;
     }
 
     private static ArrayList<TL_stars.SavedStarGift> savedGifts(int account) {
         final ArrayList<TL_stars.SavedStarGift> out = new ArrayList<>();
+        final java.util.HashMap<TL_stars.SavedStarGift, MyGift> pins = new java.util.HashMap<>();
         for (MyGift m : myGifts) {
             final Def d = defById(m.def);
             if (d == null) continue;
@@ -1856,9 +2050,10 @@ public class ButterGramOffline {
                 s.message.text = m.comment;
                 s.flags |= 4;
             }
+            s.unsaved = m.unsaved;
+            s.pinned_to_top = m.pinned;
             if (m.unique) {
                 s.gift = uniqueOf(account, d, m);
-                s.pinned_to_top = m.pinned;
                 s.gift_num = m.num;
             } else {
                 s.gift = starGiftOf(account, d);
@@ -1871,8 +2066,242 @@ public class ButterGramOffline {
                 }
             }
             out.add(s);
+            pins.put(s, m);
         }
+        java.util.Collections.sort(out, (x, y) -> {
+            final MyGift a = pins.get(x);
+            final MyGift b = pins.get(y);
+            if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+            if (a.pinned) return Integer.compare(a.pin, b.pin);
+            return 0;
+        });
         return out;
+    }
+
+    // ---------------------------------------------------------------- stories
+
+    private static final class Story {
+        int id;
+        int date;
+        int expire;
+        boolean pinned;
+        String caption = "";
+        String mkind = "";
+        String mpath = "";
+        String mname = "";
+        String mmime = "";
+        int mw;
+        int mh;
+        long mid;
+    }
+
+    private static final java.util.concurrent.CopyOnWriteArrayList<Story> stories = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    private static void loadStories() {
+        try {
+            stories.clear();
+            final JSONArray arr = new JSONArray(prefs().getString("stories", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                final JSONObject o = arr.getJSONObject(i);
+                final Story st = new Story();
+                st.id = o.getInt("id");
+                st.date = o.getInt("date");
+                st.expire = o.getInt("expire");
+                st.pinned = o.optBoolean("pinned", false);
+                st.caption = o.optString("caption", "");
+                st.mkind = o.optString("mkind", "");
+                st.mpath = o.optString("mpath", "");
+                st.mname = o.optString("mname", "");
+                st.mmime = o.optString("mmime", "");
+                st.mw = o.optInt("mw", 0);
+                st.mh = o.optInt("mh", 0);
+                st.mid = o.optLong("mid", 0);
+                stories.add(st);
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static void saveStories() {
+        try {
+            final JSONArray arr = new JSONArray();
+            for (Story st : stories) {
+                final JSONObject o = new JSONObject();
+                o.put("id", st.id);
+                o.put("date", st.date);
+                o.put("expire", st.expire);
+                o.put("pinned", st.pinned);
+                o.put("caption", st.caption);
+                o.put("mkind", st.mkind);
+                o.put("mpath", st.mpath);
+                o.put("mname", st.mname);
+                o.put("mmime", st.mmime);
+                o.put("mw", st.mw);
+                o.put("mh", st.mh);
+                o.put("mid", st.mid);
+                arr.put(o);
+            }
+            prefs().edit().putString("stories", arr.toString()).apply();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static org.telegram.tgnet.tl.TL_stories.StoryItem storyItem(Story st) {
+        final org.telegram.tgnet.tl.TL_stories.TL_storyItem si = new org.telegram.tgnet.tl.TL_stories.TL_storyItem();
+        si.id = st.id;
+        si.date = st.date;
+        si.expire_date = st.expire;
+        si.out = true;
+        si.pinned = st.pinned;
+        si.isPublic = true;
+        if (!st.caption.isEmpty()) {
+            si.caption = st.caption;
+            si.flags |= 1;
+        }
+        final Rec tmp = new Rec();
+        tmp.id = st.id;
+        tmp.date = st.date;
+        tmp.out = true;
+        tmp.text = st.caption;
+        tmp.peer = selfId();
+        tmp.mkind = st.mkind;
+        tmp.mpath = st.mpath;
+        tmp.mname = st.mname;
+        tmp.mmime = st.mmime;
+        tmp.mw = st.mw;
+        tmp.mh = st.mh;
+        tmp.mid = st.mid;
+        final TLRPC.Message msg = build(tmp, false);
+        si.media = msg.media != null ? msg.media : new TLRPC.TL_messageMediaEmpty();
+        return si;
+    }
+
+    private static org.telegram.tgnet.tl.TL_stories.TL_peerStories myPeerStories() {
+        final org.telegram.tgnet.tl.TL_stories.TL_peerStories ps = new org.telegram.tgnet.tl.TL_stories.TL_peerStories();
+        ps.peer = peer(selfId());
+        int maxRead = 0;
+        for (Story st : stories) {
+            ps.stories.add(storyItem(st));
+            maxRead = Math.max(maxRead, st.id);
+        }
+        ps.max_read_id = maxRead;
+        return ps;
+    }
+
+    private static void purgeStories() {
+        final int t = now();
+        boolean ch = false;
+        for (Story st : stories) {
+            if (!st.pinned && st.expire < t) {
+                stories.remove(st);
+                ch = true;
+            }
+        }
+        if (ch) saveStories();
+    }
+
+    private static TLObject answerStory(int account, TLObject req) {
+        if (req instanceof org.telegram.tgnet.tl.TL_stories.TL_stories_canSendStory) {
+            final org.telegram.tgnet.tl.TL_stories.canSendStoryCount r = new org.telegram.tgnet.tl.TL_stories.canSendStoryCount();
+            r.count_remains = 100;
+            return r;
+        }
+        if (req instanceof org.telegram.tgnet.tl.TL_stories.TL_stories_sendStory) {
+            final org.telegram.tgnet.tl.TL_stories.TL_stories_sendStory q = (org.telegram.tgnet.tl.TL_stories.TL_stories_sendStory) req;
+            final Rec tmp = mediaRec(selfId(), q.media, q.caption);
+            records.remove(tmp);
+            save();
+            final Story st = new Story();
+            st.id = prefs().getInt("story_counter", 0) + 1;
+            prefs().edit().putInt("story_counter", st.id).apply();
+            st.date = now();
+            st.expire = st.date + (q.period > 0 ? q.period : 86400);
+            st.pinned = q.pinned;
+            st.caption = q.caption == null ? "" : q.caption;
+            st.mkind = tmp.mkind;
+            st.mpath = tmp.mpath;
+            st.mname = tmp.mname;
+            st.mmime = tmp.mmime;
+            st.mw = tmp.mw;
+            st.mh = tmp.mh;
+            st.mid = tmp.mid;
+            stories.add(st);
+            saveStories();
+            log("story posted " + st.id + " kind=" + st.mkind);
+            final TLRPC.TL_updates upd = new TLRPC.TL_updates();
+            final TL_update.TL_updateStoryID uid = new TL_update.TL_updateStoryID();
+            uid.id = st.id;
+            uid.random_id = q.random_id;
+            upd.updates.add(uid);
+            final org.telegram.tgnet.tl.TL_stories.TL_updateStory us = new org.telegram.tgnet.tl.TL_stories.TL_updateStory();
+            us.peer = peer(selfId());
+            us.story = storyItem(st);
+            upd.updates.add(us);
+            addUsers(upd.users, account);
+            upd.date = now();
+            return upd;
+        }
+        if (req instanceof org.telegram.tgnet.tl.TL_stories.TL_stories_getAllStories) {
+            purgeStories();
+            final org.telegram.tgnet.tl.TL_stories.TL_stories_allStories r = new org.telegram.tgnet.tl.TL_stories.TL_stories_allStories();
+            r.state = "s" + stories.size();
+            if (!stories.isEmpty()) {
+                r.peer_stories.add(myPeerStories());
+            }
+            r.count = r.peer_stories.size();
+            r.stealth_mode = new org.telegram.tgnet.tl.TL_stories.TL_storiesStealthMode();
+            addUsers(r.users, account);
+            return r;
+        }
+        if (req instanceof org.telegram.tgnet.tl.TL_stories.TL_stories_getPeerStories) {
+            purgeStories();
+            final org.telegram.tgnet.tl.TL_stories.TL_stories_peerStories r = new org.telegram.tgnet.tl.TL_stories.TL_stories_peerStories();
+            final long pid = toId(((org.telegram.tgnet.tl.TL_stories.TL_stories_getPeerStories) req).peer);
+            if (pid == selfId() || isSelfPeer(((org.telegram.tgnet.tl.TL_stories.TL_stories_getPeerStories) req).peer)) {
+                r.stories = myPeerStories();
+            } else {
+                final org.telegram.tgnet.tl.TL_stories.TL_peerStories ps = new org.telegram.tgnet.tl.TL_stories.TL_peerStories();
+                ps.peer = peer(pid);
+                r.stories = ps;
+            }
+            addUsers(r.users, account);
+            return r;
+        }
+        if (req instanceof org.telegram.tgnet.tl.TL_stories.TL_stories_getStoriesByID
+                || req instanceof org.telegram.tgnet.tl.TL_stories.TL_stories_getPinnedStories
+                || req instanceof org.telegram.tgnet.tl.TL_stories.TL_stories_getStoriesArchive) {
+            final org.telegram.tgnet.tl.TL_stories.TL_stories_stories r = new org.telegram.tgnet.tl.TL_stories.TL_stories_stories();
+            final TLRPC.InputPeer ip = req instanceof org.telegram.tgnet.tl.TL_stories.TL_stories_getStoriesByID
+                    ? ((org.telegram.tgnet.tl.TL_stories.TL_stories_getStoriesByID) req).peer
+                    : req instanceof org.telegram.tgnet.tl.TL_stories.TL_stories_getPinnedStories
+                    ? ((org.telegram.tgnet.tl.TL_stories.TL_stories_getPinnedStories) req).peer
+                    : ((org.telegram.tgnet.tl.TL_stories.TL_stories_getStoriesArchive) req).peer;
+            if (isSelfPeer(ip)) {
+                for (Story st : stories) {
+                    if (req instanceof org.telegram.tgnet.tl.TL_stories.TL_stories_getStoriesByID) {
+                        if (!((org.telegram.tgnet.tl.TL_stories.TL_stories_getStoriesByID) req).id.contains(st.id)) continue;
+                    } else if (req instanceof org.telegram.tgnet.tl.TL_stories.TL_stories_getPinnedStories && !st.pinned) {
+                        continue;
+                    }
+                    r.stories.add(storyItem(st));
+                }
+            }
+            r.count = r.stories.size();
+            addUsers(r.users, account);
+            return r;
+        }
+        if (req instanceof org.telegram.tgnet.tl.TL_stories.TL_stories_deleteStories) {
+            final org.telegram.tgnet.tl.TL_stories.TL_stories_deleteStories q = (org.telegram.tgnet.tl.TL_stories.TL_stories_deleteStories) req;
+            stories.removeIf(x -> q.id.contains(x.id));
+            saveStories();
+            return defaultAnswer(req);
+        }
+        if (req instanceof org.telegram.tgnet.tl.TL_stories.TL_stories_incrementStoryViews) {
+            return new TLRPC.TL_boolTrue();
+        }
+        return null;
     }
 
     // ---------------------------------------------------------------- channels and groups
@@ -2312,6 +2741,36 @@ public class ButterGramOffline {
         return isProfile(uid) ? prefsOf(uid) : world();
     }
 
+    private static TLRPC.EmojiStatus emojiStatusOf() {
+        final String js = prefs().getString("emoji_status", "");
+        if (js.isEmpty()) return null;
+        try {
+            final JSONObject o = new JSONObject(js);
+            if ("col".equals(o.optString("k"))) {
+                final TLRPC.TL_emojiStatusCollectible c = new TLRPC.TL_emojiStatusCollectible();
+                c.collectible_id = o.optLong("cid");
+                c.document_id = o.optLong("doc");
+                c.title = o.optString("title", "");
+                c.slug = o.optString("slug", "");
+                c.pattern_document_id = o.optLong("pdoc");
+                c.center_color = o.optInt("c1");
+                c.edge_color = o.optInt("c2");
+                c.pattern_color = o.optInt("c3");
+                c.text_color = o.optInt("c4");
+                c.until = o.optInt("until");
+                if (c.until != 0) c.flags |= 1;
+                return c;
+            }
+            final TLRPC.TL_emojiStatus e = new TLRPC.TL_emojiStatus();
+            e.document_id = o.optLong("doc");
+            e.until = o.optInt("until");
+            if (e.until != 0) e.flags |= 1;
+            return e;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private static long avaId(long uid) {
         return avaPrefs(uid).getLong("ava_" + uid, 0);
     }
@@ -2598,7 +3057,12 @@ public class ButterGramOffline {
         m.def = d.id;
         m.num = Math.max(1, d.sold);
         m.unique = unique;
-        m.pinned = pinned || unique;
+        m.pinned = false;
+        if (unique) {
+            d.upgraded++;
+            m.num = d.upgraded;
+            saveDefs();
+        }
         m.date = now();
         m.bd = random.nextInt(BACKDROPS.length);
         myGifts.add(m);
@@ -3664,7 +4128,13 @@ public class ButterGramOffline {
                     final MyGift m = myGiftByUid(in.getLong("uid"));
                     if (m == null || m.unique) return "{\"ok\":false,\"error\":\"нельзя улучшить\"}";
                     m.unique = true;
-                    m.pinned = true;
+                    m.pinned = false;
+                    final Def ud = defById(m.def);
+                    if (ud != null) {
+                        ud.upgraded++;
+                        m.num = ud.upgraded;
+                        saveDefs();
+                    }
                     saveMyGifts();
                     refreshGifts(account);
                     return "{\"ok\":true}";

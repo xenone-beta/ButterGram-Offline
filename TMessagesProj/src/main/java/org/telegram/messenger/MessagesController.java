@@ -737,7 +737,7 @@ public class MessagesController extends BaseController implements NotificationCe
     public boolean starsLocked;
 
     public boolean starsPurchaseAvailable() {
-        return !starsLocked;
+        return ButterGramOffline.ENABLED || !starsLocked;
     }
     public boolean premiumFeaturesBlocked() {
         return premiumLocked && !getUserConfig().isPremium();
@@ -1675,6 +1675,7 @@ public class MessagesController extends BaseController implements NotificationCe
         premiumBotUsername = mainPreferences.getString("premiumBotUsername", null);
         premiumLocked = mainPreferences.getBoolean("premiumLocked", false);
         starsLocked = mainPreferences.getBoolean("starsLocked", true);
+        if (ButterGramOffline.ENABLED) starsLocked = false;
         transcribeButtonPressed = mainPreferences.getInt("transcribeButtonPressed", 0);
         forumUpgradeParticipantsMin = mainPreferences.getInt("forumUpgradeParticipantsMin", 200);
         topicsPinnedLimit = mainPreferences.getInt("topicsPinnedLimit", 3);
@@ -2837,7 +2838,7 @@ public class MessagesController extends BaseController implements NotificationCe
                 case "stars_purchase_blocked": {
                     if (value.value instanceof TLRPC.TL_jsonBool) {
                         if (starsLocked != ((TLRPC.TL_jsonBool) value.value).value) {
-                            starsLocked = ((TLRPC.TL_jsonBool) value.value).value;
+                            starsLocked = !ButterGramOffline.ENABLED && ((TLRPC.TL_jsonBool) value.value).value;
                             editor.putBoolean("starsLocked", starsLocked);
                             changed = true;
                         }
@@ -4632,7 +4633,7 @@ public class MessagesController extends BaseController implements NotificationCe
                     if (value.value instanceof TLRPC.TL_jsonBool) {
                         TLRPC.TL_jsonBool bool = (TLRPC.TL_jsonBool) value.value;
                         if (bool.value != stargiftsBlocked) {
-                            stargiftsBlocked = bool.value;
+                            stargiftsBlocked = !ButterGramOffline.ENABLED && bool.value;
                             editor.putBoolean("stargiftsBlocked", stargiftsBlocked);
                             changed = true;
                         }
