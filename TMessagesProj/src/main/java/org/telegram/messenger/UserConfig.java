@@ -372,6 +372,9 @@ public class UserConfig extends BaseController {
                     data.cleanup();
                 }
             }
+            if (currentUser == null && ButterGramOffline.wasLoggedIn()) {
+                currentUser = ButterGramOffline.restoreUser();
+            }
             if (currentUser != null) {
                 checkPremiumSelf(null, currentUser);
                 clientUserId = currentUser.id;

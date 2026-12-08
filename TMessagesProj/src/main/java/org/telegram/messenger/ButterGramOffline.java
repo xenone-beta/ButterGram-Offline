@@ -91,6 +91,7 @@ public class ButterGramOffline {
             FileLog.e(e);
         }
         loadCatalog();
+        loadPersons();
     }
 
     private static synchronized void save() {
@@ -194,7 +195,6 @@ public class ButterGramOffline {
         u.access_hash = 1;
         u.first_name = "Telegram";
         u.verified = true;
-        u.support = true;
         final TLRPC.TL_userStatusRecently st = new TLRPC.TL_userStatusRecently();
         u.status = st;
         fixFlags(u);
@@ -258,6 +258,9 @@ public class ButterGramOffline {
         final TLRPC.TL_user u;
         if (cur instanceof TLRPC.TL_user && cur.id == selfId()) {
             u = (TLRPC.TL_user) cur;
+            if (!prefs().getBoolean("logged_in", false)) {
+                prefs().edit().putBoolean("logged_in", true).apply();
+            }
         } else {
             u = new TLRPC.TL_user();
             u.id = selfId();
@@ -275,12 +278,27 @@ public class ButterGramOffline {
     private static void addUsers(ArrayList<TLRPC.User> to, int account) {
         to.add(bot());
         to.add(sysUser());
+        to.add(fatherUser());
+        for (Person p : persons) {
+            to.add(personUser(p));
+        }
         to.add(self(account));
     }
 
     // ---------------------------------------------------------------- messages
 
-    private static TLRPC.TL_message build(Rec r, boolean unread) {
+    private static TLRPC.Message build(Rec r, boolean unread) {
+        if (r.mkind.equals("sgift") || r.mkind.equals("ugift")) {
+            try {
+                final TLRPC.Message gm = buildGift(r, unread);
+                if (gm != null) {
+                    return gm;
+                }
+            } catch (Throwable t) {
+                log("gift message failed: " + t);
+                FileLog.e(t);
+            }
+        }
         final TLRPC.TL_message m = new TLRPC.TL_message();
         m.id = r.id;
         m.date = r.date;
@@ -524,8 +542,13 @@ public class ButterGramOffline {
             }
             final TLRPC.TL_auth_authorization a = new TLRPC.TL_auth_authorization();
             a.user = self(account);
+            prefs().edit().putBoolean("logged_in", true).apply();
             welcome(account);
             return a;
+        }
+        if (req instanceof TLRPC.TL_auth_logOut) {
+            prefs().edit().putBoolean("logged_in", false).apply();
+            return new TLRPC.TL_auth_loggedOut();
         }
         if (req instanceof TLRPC.TL_auth_resendCode) {
             final TLRPC.TL_auth_sentCode sent = new TLRPC.TL_auth_sentCode();
@@ -547,10 +570,17 @@ public class ButterGramOffline {
             final TLRPC.TL_messages_dialogs r = new TLRPC.TL_messages_dialogs();
             final TLRPC.TL_messages_getDialogs q = (TLRPC.TL_messages_getDialogs) req;
             if (q.offset_date == 0 && q.offset_id == 0 && q.folder_id == 0) {
-                final long[] peers = {SYS_ID, BOT_ID};
+                final ArrayList<Long> peers = new ArrayList<>();
+                peers.add(selfId());
+                peers.add(SYS_ID);
+                peers.add(BOT_ID);
+                peers.add(FATHER_ID);
+                for (Person pp : persons) {
+                    peers.add(pp.id);
+                }
                 for (long pid : peers) {
                     final Rec last = lastOf(pid);
-                    if (last == null && pid != BOT_ID) {
+                    if (last == null && pid != BOT_ID && pid != FATHER_ID) {
                         continue;
                     }
                     r.dialogs.add(dialog(pid));
@@ -567,8 +597,8 @@ public class ButterGramOffline {
             final TLRPC.TL_messages_peerDialogs r = new TLRPC.TL_messages_peerDialogs();
             final TLRPC.TL_messages_getPeerDialogs gq = (TLRPC.TL_messages_getPeerDialogs) req;
             for (TLRPC.TL_inputDialogPeer ip : peerList(gq)) {
-                final long pid = ip.peer instanceof TLRPC.TL_inputPeerUser ? ip.peer.user_id : 0;
-                if (pid != BOT_ID && pid != SYS_ID) {
+                final long pid = ip.peer instanceof TLRPC.TL_inputPeerUser || ip.peer instanceof TLRPC.TL_inputPeerSelf ? toId(ip.peer) : 0;
+                if (pid != selfId() && userOf(pid) == null) {
                     continue;
                 }
                 final Rec last = lastOf(pid);
@@ -585,7 +615,7 @@ public class ButterGramOffline {
             final TLRPC.TL_messages_getHistory q = (TLRPC.TL_messages_getHistory) req;
             final TLRPC.TL_messages_messages r = new TLRPC.TL_messages_messages();
             final int limit = q.limit <= 0 ? 20 : q.limit;
-            final long hp = q.peer instanceof TLRPC.TL_inputPeerUser ? q.peer.user_id : 0;
+            final long hp = q.peer instanceof TLRPC.TL_inputPeerUser || q.peer instanceof TLRPC.TL_inputPeerSelf ? toId(q.peer) : 0;
             int total = 0;
             for (int i = records.size() - 1; i >= 0; i--) {
                 final Rec rec = records.get(i);
@@ -614,7 +644,7 @@ public class ButterGramOffline {
         }
         if (req instanceof TLRPC.TL_messages_sendMedia) {
             final TLRPC.TL_messages_sendMedia q = (TLRPC.TL_messages_sendMedia) req;
-            final long to = q.peer instanceof TLRPC.TL_inputPeerUser ? q.peer.user_id : BOT_ID;
+            final long to = toId(q.peer);
             final Rec mine = mediaRec(to, q.media, q.message);
             final TLRPC.TL_updates upd = new TLRPC.TL_updates();
             final TL_update.TL_updateMessageID uid = new TL_update.TL_updateMessageID();
@@ -634,7 +664,7 @@ public class ButterGramOffline {
         }
         if (req instanceof TLRPC.TL_messages_sendMultiMedia) {
             final TLRPC.TL_messages_sendMultiMedia q = (TLRPC.TL_messages_sendMultiMedia) req;
-            final long to = q.peer instanceof TLRPC.TL_inputPeerUser ? q.peer.user_id : BOT_ID;
+            final long to = toId(q.peer);
             final TLRPC.TL_updates upd = new TLRPC.TL_updates();
             for (TLRPC.TL_inputSingleMedia sm : q.multi_media) {
                 final Rec mine = mediaRec(to, sm.media, sm.message);
@@ -656,7 +686,7 @@ public class ButterGramOffline {
         }
         if (req instanceof TLRPC.TL_messages_sendMessage) {
             final TLRPC.TL_messages_sendMessage q = (TLRPC.TL_messages_sendMessage) req;
-            final long to = q.peer instanceof TLRPC.TL_inputPeerUser ? q.peer.user_id : BOT_ID;
+            final long to = toId(q.peer);
             final Rec mine = add(to, true, q.message == null ? "" : q.message);
             final TLRPC.TL_updateShortSentMessage r = new TLRPC.TL_updateShortSentMessage();
             r.out = true;
@@ -667,6 +697,10 @@ public class ButterGramOffline {
             r.date = mine.date;
             if (to == BOT_ID) {
                 handleCommand(account, mine.text);
+            } else if (to == FATHER_ID) {
+                fatherCommand(account, mine.text);
+            } else if (personById(to) != null) {
+                personReply(account, personById(to), mine.text);
             }
             return r;
         }
@@ -681,30 +715,44 @@ public class ButterGramOffline {
             for (TLRPC.InputUser iu : ((TLRPC.TL_users_getUsers) req).id) {
                 if (iu instanceof TLRPC.TL_inputUserSelf || (iu instanceof TLRPC.TL_inputUser && iu.user_id == selfId())) {
                     v.objects.add(self(account));
-                } else if (iu instanceof TLRPC.TL_inputUser && iu.user_id == BOT_ID) {
-                    v.objects.add(bot());
-                } else if (iu instanceof TLRPC.TL_inputUser && iu.user_id == SYS_ID) {
-                    v.objects.add(sysUser());
+                } else if (iu instanceof TLRPC.TL_inputUser) {
+                    final TLRPC.User u = userOf(iu.user_id);
+                    if (u != null) v.objects.add(u);
                 }
             }
             return v;
         }
         if (req instanceof TLRPC.TL_users_getFullUser) {
             final TLRPC.InputUser iu = ((TLRPC.TL_users_getFullUser) req).id;
-            final boolean isBot = iu instanceof TLRPC.TL_inputUser && iu.user_id == BOT_ID;
-            final boolean isSys = iu instanceof TLRPC.TL_inputUser && iu.user_id == SYS_ID;
+            final boolean isSelf = !(iu instanceof TLRPC.TL_inputUser) || iu.user_id == selfId();
+            final TLRPC.User u = isSelf ? self(account) : userOf(iu.user_id);
+            if (u == null) {
+                throw new IllegalStateException("ERR:USER_ID_INVALID");
+            }
+            final long uid = u.id;
             final TLRPC.TL_users_userFull r = new TLRPC.TL_users_userFull();
             final TLRPC.TL_userFull f = new TLRPC.TL_userFull();
-            final TLRPC.User u = isBot ? bot() : isSys ? sysUser() : self(account);
-            f.id = u.id;
+            f.id = uid;
             f.user = u;
-            f.about = isBot ? "Студия подарков и верификаций ButterGram. Откройте мини-приложение кнопкой «Studio» или напишите /help"
-                    : isSys ? "Служебные уведомления Telegram" : prefs().getString("about", "");
-            if (isBot) {
-                f.bot_info = botInfo();
+            final Person pp = personById(uid);
+            if (uid == BOT_ID) {
+                f.about = "Студия подарков и верификаций ButterGram. Откройте мини-приложение кнопкой «Studio» или напишите /help";
+            } else if (uid == SYS_ID) {
+                f.about = "Служебные уведомления Telegram";
+            } else if (uid == FATHER_ID) {
+                f.about = "BotFather — бот, который помогает создавать и настраивать ботов.";
+            } else if (pp != null) {
+                f.about = pp.about;
+            } else {
+                f.about = prefs().getString("about", "");
+            }
+            f.flags |= 2;
+            if (u.bot) {
+                final org.telegram.tgnet.tl.TL_bots.TL_botInfo bi = uid == BOT_ID ? botInfo() : plainBotInfo(uid, f.about);
+                f.bot_info = bi;
                 f.flags |= 8;
             }
-            final Badge activeBadge = isBot || isSys ? null : badgeById(prefs().getLong("badge", 0));
+            final Badge activeBadge = isSelf ? badgeById(prefs().getLong("badge", 0)) : null;
             if (activeBadge != null) {
                 final org.telegram.tgnet.tl.TL_bots.BotVerification bv = new org.telegram.tgnet.tl.TL_bots.BotVerification();
                 bv.bot_id = BOT_ID;
@@ -712,20 +760,61 @@ public class ButterGramOffline {
                 bv.description = new TLRPC.TL_textWithEntities();
                 bv.description.text = activeBadge.desc;
                 f.bot_verification = bv;
+                f.flags2 |= (1 << 17);
             }
             f.notify_settings = new TLRPC.TL_peerNotifySettings();
             f.settings = new TLRPC.TL_peerSettings();
-            f.stargifts_count = isBot || isSys ? 0 : myGifts.size();
+            f.stargifts_count = isSelf ? myGifts.size() : 0;
+            f.flags2 |= (1 << 18);
+            log("getFullUser " + uid + " gifts=" + f.stargifts_count);
             r.full_user = f;
             r.users.add(u);
             return r;
         }
         if (req instanceof TLRPC.TL_contacts_getContacts) {
             final TLRPC.TL_contacts_contacts r = new TLRPC.TL_contacts_contacts();
-            final TLRPC.TL_contact c = new TLRPC.TL_contact();
-            c.user_id = BOT_ID;
-            r.contacts.add(c);
-            r.users.add(bot());
+            final ArrayList<Long> ids = new ArrayList<>();
+            ids.add(BOT_ID);
+            ids.add(FATHER_ID);
+            for (Person pp : persons) {
+                ids.add(pp.id);
+            }
+            for (long id : ids) {
+                final TLRPC.TL_contact c = new TLRPC.TL_contact();
+                c.user_id = id;
+                r.contacts.add(c);
+                r.users.add(userOf(id));
+            }
+            return r;
+        }
+        if (req instanceof TLRPC.TL_contacts_resolveUsername) {
+            final String un = ((TLRPC.TL_contacts_resolveUsername) req).username;
+            final TLRPC.User target = findByUsername(un);
+            if (target == null) {
+                throw new IllegalStateException("ERR:USERNAME_NOT_OCCUPIED");
+            }
+            final TLRPC.TL_contacts_resolvedPeer r = new TLRPC.TL_contacts_resolvedPeer();
+            r.peer = peer(target.id);
+            r.users.add(target);
+            return r;
+        }
+        if (req instanceof TLRPC.TL_contacts_search) {
+            final String q = ((TLRPC.TL_contacts_search) req).q == null ? "" : ((TLRPC.TL_contacts_search) req).q.toLowerCase().replace("@", "");
+            final TLRPC.TL_contacts_found r = new TLRPC.TL_contacts_found();
+            final ArrayList<Long> ids = new ArrayList<>();
+            ids.add(BOT_ID);
+            ids.add(FATHER_ID);
+            for (Person pp : persons) {
+                ids.add(pp.id);
+            }
+            for (long id : ids) {
+                final TLRPC.User u = userOf(id);
+                final String hay = ((u.first_name == null ? "" : u.first_name) + " " + (u.last_name == null ? "" : u.last_name) + " " + (u.username == null ? "" : u.username)).toLowerCase();
+                if (!q.isEmpty() && hay.contains(q)) {
+                    r.my_results.add(peer(id));
+                    r.users.add(u);
+                }
+            }
             return r;
         }
         if (req instanceof TL_stars.getStarGifts) {
@@ -834,6 +923,7 @@ public class ButterGramOffline {
                 r.gifts.addAll(savedGifts(account));
             }
             r.count = r.gifts.size();
+            log("getSavedStarGifts -> " + r.count);
             r.users.add(self(account));
             return r;
         }
@@ -1267,6 +1357,10 @@ public class ButterGramOffline {
     }
 
     private static void addMyGift(int account, Def d, boolean unique, boolean pinned) {
+        addMyGift(account, d, unique, pinned, 0);
+    }
+
+    private static MyGift addMyGift(int account, Def d, boolean unique, boolean pinned, long from) {
         final MyGift m = new MyGift();
         m.uid = 6000000000000L + (random.nextLong() & 0xffffffffL);
         m.def = d.id;
@@ -1278,12 +1372,22 @@ public class ButterGramOffline {
         myGifts.add(m);
         saveMyGifts();
         refreshGifts(account);
+        giftMessage(account, from == 0 ? selfId() : from, from == 0, m, d);
+        return m;
     }
 
     private static void refreshGifts(int account) {
         AndroidUtilities.runOnUIThread(() -> {
             try {
-                StarsController.getInstance(account).invalidateProfileGifts(selfId());
+                final StarsController sc = StarsController.getInstance(account);
+                sc.invalidateProfileGifts(selfId());
+                sc.invalidateProfileGifts(0);
+                final TLRPC.UserFull uf = MessagesController.getInstance(account).getUserFull(selfId());
+                if (uf != null) {
+                    uf.stargifts_count = myGifts.size();
+                    uf.flags2 |= (1 << 18);
+                    NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.userInfoDidLoad, selfId(), uf);
+                }
             } catch (Throwable t) {
                 FileLog.e(t);
             }
@@ -1788,6 +1892,9 @@ public class ButterGramOffline {
         if (lastOf(SYS_ID) == null) {
             sysSay(account, "Код для входа: " + CODE + ". Никому его не сообщайте.\n\nЭто локальная копия ButterGram: серверов Telegram здесь нет, поэтому сюда будут приходить системные уведомления о подарках, верификациях и коллекционных username.");
         }
+        if (lastOf(FATHER_ID) == null) {
+            say(account, FATHER_ID, "Я BotFather — бот, который создаёт ботов. Напишите /newbot, чтобы начать, или /help, чтобы увидеть все команды.", 900);
+        }
         if (lastOf(BOT_ID) == null) {
             botSay(account, "Привет! Я Gift Studio. Нажмите «Studio» слева от поля ввода, чтобы открыть мини-приложение, или напишите /help.");
         }
@@ -1911,6 +2018,7 @@ public class ButterGramOffline {
         c.put("usernames", new JSONArray(prefs().getString("coll_users", "[]")));
         c.put("phone", prefs().getString("coll_phone", ""));
         o.put("coll", c);
+        o.put("people", peopleJson());
         final JSONArray lg = new JSONArray();
         synchronized (ButterGramOffline.class) {
             for (String s : LOGS) {
@@ -1965,6 +2073,10 @@ public class ButterGramOffline {
                 return "{\"ok\":true}";
             }
             final JSONObject in = body != null && body.length > 0 ? new JSONObject(new String(body, "UTF-8")) : new JSONObject();
+            if (path.startsWith("/api/person/")) {
+                final String pr = apiPeople(account, path, in);
+                if (pr != null) return pr;
+            }
             switch (path) {
                 case "/api/gift/save": {
                     Def d = in.optLong("id", 0) != 0 ? defById(in.getLong("id")) : null;
@@ -2012,7 +2124,6 @@ public class ButterGramOffline {
                     }
                     saveDefs();
                     refreshShop(account);
-                    sysSay(account, "Вам выдан подарок " + d.glyph + " " + d.title + (count > 1 ? " ×" + count : "") + (unique ? " (коллекционный №" + d.sold + ")" : "") + ".");
                     return "{\"ok\":true}";
                 }
                 case "/api/gift/clear":
@@ -2127,6 +2238,441 @@ public class ButterGramOffline {
             FileLog.e(t);
             log("api " + path + " failed: " + t);
             return "{\"ok\":false,\"error\":" + JSONObject.quote(String.valueOf(t)) + "}";
+        }
+    }
+
+    // ---------------------------------------------------------------- people (fake accounts) and local BotFather
+
+    private static final long FATHER_ID = 93372553L;
+
+    private static final class Person {
+        long id;
+        String first = "";
+        String last = "";
+        String username = "";
+        String about = "";
+        String reply = "";
+        boolean bot;
+        boolean verified;
+        boolean premium;
+    }
+
+    private static final java.util.concurrent.CopyOnWriteArrayList<Person> persons = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    private static void loadPersons() {
+        try {
+            final JSONArray arr = new JSONArray(prefs().getString("persons", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                final JSONObject o = arr.getJSONObject(i);
+                final Person p = new Person();
+                p.id = o.getLong("id");
+                p.first = o.optString("first", "");
+                p.last = o.optString("last", "");
+                p.username = o.optString("username", "");
+                p.about = o.optString("about", "");
+                p.reply = o.optString("reply", "");
+                p.bot = o.optBoolean("bot", false);
+                p.verified = o.optBoolean("verified", false);
+                p.premium = o.optBoolean("premium", false);
+                persons.add(p);
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static void savePersons() {
+        try {
+            final JSONArray arr = new JSONArray();
+            for (Person p : persons) {
+                final JSONObject o = new JSONObject();
+                o.put("id", p.id);
+                o.put("first", p.first);
+                o.put("last", p.last);
+                o.put("username", p.username);
+                o.put("about", p.about);
+                o.put("reply", p.reply);
+                o.put("bot", p.bot);
+                o.put("verified", p.verified);
+                o.put("premium", p.premium);
+                arr.put(o);
+            }
+            prefs().edit().putString("persons", arr.toString()).apply();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static Person personById(long id) {
+        for (Person p : persons) {
+            if (p.id == id) return p;
+        }
+        return null;
+    }
+
+    private static Person personByUsername(String u) {
+        for (Person p : persons) {
+            if (!p.username.isEmpty() && p.username.equalsIgnoreCase(u)) return p;
+        }
+        return null;
+    }
+
+    private static long newPersonId() {
+        final long id = 8000000001L + prefs().getInt("person_counter", 0);
+        prefs().edit().putInt("person_counter", prefs().getInt("person_counter", 0) + 1).apply();
+        return id;
+    }
+
+    private static TLRPC.TL_user personUser(Person p) {
+        final TLRPC.TL_user u = new TLRPC.TL_user();
+        u.id = p.id;
+        u.access_hash = 1;
+        u.first_name = p.first;
+        u.last_name = p.last.isEmpty() ? null : p.last;
+        u.username = p.username.isEmpty() ? null : p.username;
+        u.bot = p.bot;
+        u.bot_nochats = p.bot;
+        u.bot_info_version = p.bot ? 1 : 0;
+        u.verified = p.verified;
+        u.premium = p.premium;
+        u.contact = true;
+        u.status = new TLRPC.TL_userStatusRecently();
+        fixFlags(u);
+        return u;
+    }
+
+    private static TLRPC.TL_user fatherUser() {
+        final TLRPC.TL_user u = new TLRPC.TL_user();
+        u.id = FATHER_ID;
+        u.access_hash = 1;
+        u.first_name = "BotFather";
+        u.username = "BotFather";
+        u.bot = true;
+        u.bot_nochats = true;
+        u.bot_info_version = 1;
+        u.verified = true;
+        u.contact = true;
+        u.status = new TLRPC.TL_userStatusRecently();
+        fixFlags(u);
+        return u;
+    }
+
+    private static TLRPC.User userOf(long id) {
+        if (id == BOT_ID) return bot();
+        if (id == SYS_ID) return sysUser();
+        if (id == FATHER_ID) return fatherUser();
+        final Person p = personById(id);
+        return p == null ? null : personUser(p);
+    }
+
+    private static long toId(TLRPC.InputPeer p) {
+        if (p instanceof TLRPC.TL_inputPeerSelf) return selfId();
+        if (p instanceof TLRPC.TL_inputPeerUser) return p.user_id;
+        return BOT_ID;
+    }
+
+    private static void say(int account, long peerId, String text, int delay) {
+        Utilities.stageQueue.postRunnable(() -> {
+            final Rec r = add(peerId, false, text);
+            deliver(account, r, true);
+        }, delay);
+    }
+
+    private static String fatherState = "";
+    private static String fatherName = "";
+
+    private static String randomToken(long id) {
+        final String abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
+        final StringBuilder sb = new StringBuilder(id + ":");
+        for (int i = 0; i < 35; i++) sb.append(abc.charAt(random.nextInt(abc.length())));
+        return sb.toString();
+    }
+
+    private static Person botArg(String a) {
+        final String u = a.replace("@", "").trim();
+        final Person p = personByUsername(u);
+        return p != null && p.bot ? p : null;
+    }
+
+    private static void fatherCommand(int account, String text) {
+        final String t = text == null ? "" : text.trim();
+        if (!fatherState.isEmpty() && !t.startsWith("/")) {
+            if (fatherState.equals("name")) {
+                fatherName = t;
+                fatherState = "username";
+                say(account, FATHER_ID, "Отлично. Теперь выберите username для бота. Он должен заканчиваться на bot, например TetrisBot или tetris_bot.", 500);
+            } else {
+                final String un = t.replace("@", "");
+                if (!un.toLowerCase().endsWith("bot") || !un.matches("[A-Za-z0-9_]{5,32}")) {
+                    say(account, FATHER_ID, "Недопустимый username. Нужны латинские буквы, цифры, _ и окончание bot (5–32 символа).", 500);
+                } else if (personByUsername(un) != null || un.equalsIgnoreCase("GiftStudioBot") || un.equalsIgnoreCase("BotFather")) {
+                    say(account, FATHER_ID, "Этот username уже занят. Попробуйте другой.", 500);
+                } else {
+                    final Person p = new Person();
+                    p.id = newPersonId();
+                    p.first = fatherName;
+                    p.username = un;
+                    p.bot = true;
+                    p.about = "Бот, созданный в локальном BotFather.";
+                    persons.add(p);
+                    savePersons();
+                    fatherState = "";
+                    say(account, FATHER_ID, "Готово! Поздравляю с новым ботом. Вы найдёте его по адресу t.me/" + un + ".\n\nТокен для доступа к HTTP API:\n" + randomToken(p.id)
+                            + "\n\nНастроить ответы бота: /setreply @" + un + " | текст", 700);
+                }
+            }
+            return;
+        }
+        final String[] parts = t.split("\\s+", 2);
+        final String cmd = parts[0].toLowerCase();
+        final String arg = parts.length > 1 ? parts[1].trim() : "";
+        switch (cmd) {
+            case "/start":
+            case "/help":
+                say(account, FATHER_ID, "Я помогаю создавать и настраивать ботов.\n\n/newbot — создать нового бота\n/mybots — список ваших ботов\n/setname @бот | имя\n/setdescription @бот | описание\n/setreply @бот | ответ на любое сообщение\n/deletebot @бот\n/cancel — отменить действие", 400);
+                break;
+            case "/newbot":
+                fatherState = "name";
+                say(account, FATHER_ID, "Хорошо, создаём нового бота. Как его назвать? Это имя увидят в чатах и контактах.", 400);
+                break;
+            case "/cancel":
+                fatherState = "";
+                say(account, FATHER_ID, "Действие отменено.", 300);
+                break;
+            case "/mybots": {
+                final StringBuilder sb = new StringBuilder();
+                for (Person p : persons) {
+                    if (p.bot) sb.append("@").append(p.username).append(" — ").append(p.first).append('\n');
+                }
+                say(account, FATHER_ID, sb.length() == 0 ? "У вас пока нет ботов. Создайте первого: /newbot" : "Ваши боты:\n" + sb, 400);
+                break;
+            }
+            case "/deletebot": {
+                final Person p = botArg(arg);
+                if (p == null) {
+                    say(account, FATHER_ID, "Бот не найден. Пример: /deletebot @MyBot", 300);
+                } else {
+                    persons.remove(p);
+                    savePersons();
+                    say(account, FATHER_ID, "Бот @" + p.username + " удалён.", 300);
+                }
+                break;
+            }
+            case "/setname":
+            case "/setdescription":
+            case "/setreply": {
+                final String[] a = arg.split("\\|", 2);
+                final Person p = botArg(a[0]);
+                if (p == null || a.length < 2 || a[1].trim().isEmpty()) {
+                    say(account, FATHER_ID, "Использование: " + cmd + " @бот | текст", 300);
+                    break;
+                }
+                final String v = a[1].trim();
+                if (cmd.equals("/setname")) p.first = v;
+                else if (cmd.equals("/setdescription")) p.about = v;
+                else p.reply = v;
+                savePersons();
+                say(account, FATHER_ID, "Готово, настройки @" + p.username + " обновлены.", 300);
+                break;
+            }
+            default:
+                say(account, FATHER_ID, "Не понимаю. Напишите /help.", 300);
+        }
+    }
+
+    private static void personReply(int account, Person p, String text) {
+        if (!p.bot) {
+            return;
+        }
+        String r = p.reply;
+        if (r.isEmpty()) {
+            r = text != null && text.startsWith("/start") ? "Привет! Я " + p.first + ". " + p.about : "Я пока ничего не умею: ответ настраивается в @BotFather (/setreply) или в Gift Studio.";
+        }
+        say(account, p.id, r, 600);
+    }
+
+    // ---------------------------------------------------------------- gift service messages (saved messages etc.)
+
+    private static MyGift myGiftByUid(long uid) {
+        for (MyGift m : myGifts) {
+            if (m.uid == uid) return m;
+        }
+        return null;
+    }
+
+    private static TLRPC.Message buildGift(Rec r, boolean unread) {
+        final Def d = defById(Long.parseLong(r.mname));
+        if (d == null) {
+            return null;
+        }
+        MyGift mg = myGiftByUid(r.mid);
+        final boolean uniq = r.mkind.equals("ugift");
+        if (mg == null) {
+            mg = new MyGift();
+            mg.uid = r.mid;
+            mg.def = d.id;
+            mg.num = Math.max(1, d.sold);
+            mg.unique = uniq;
+            mg.date = r.date;
+        }
+        final long fromId = r.out ? selfId() : r.peer;
+        final TLRPC.TL_messageService m = new TLRPC.TL_messageService();
+        m.id = r.id;
+        m.date = r.date;
+        m.out = r.out;
+        m.unread = unread;
+        m.flags = 256 | (r.out ? 2 : 0);
+        m.from_id = peer(fromId);
+        m.peer_id = peer(r.out ? r.peer : selfId());
+        m.dialog_id = r.peer;
+        if (uniq) {
+            final TLRPC.TL_messageActionStarGiftUnique a = new TLRPC.TL_messageActionStarGiftUnique();
+            a.gift = uniqueOf(acc(), d, mg);
+            a.saved = true;
+            a.from_id = peer(fromId);
+            a.peer = peer(selfId());
+            a.saved_id = mg.uid;
+            m.action = a;
+        } else {
+            final TLRPC.TL_messageActionStarGift a = new TLRPC.TL_messageActionStarGift();
+            a.gift = starGiftOf(acc(), d);
+            a.saved = true;
+            a.from_id = peer(fromId);
+            a.convert_stars = Math.max(1, d.price * 8 / 10);
+            a.flags = (1 << 4) | (1 << 11);
+            m.action = a;
+        }
+        return m;
+    }
+
+    private static void giftMessage(int account, long peerId, boolean out, MyGift m, Def d) {
+        final Rec r = add(peerId, out, "");
+        r.mkind = m.unique ? "ugift" : "sgift";
+        r.mid = m.uid;
+        r.mname = String.valueOf(d.id);
+        save();
+        Utilities.stageQueue.postRunnable(() -> deliver(account, r, !out), 400);
+    }
+
+    public static boolean wasLoggedIn() {
+        return ENABLED && prefs().getBoolean("logged_in", false);
+    }
+
+    /** Rebuilds the logged-in user when the saved session could not be restored after a restart. */
+    public static TLRPC.User restoreUser() {
+        if (!wasLoggedIn()) {
+            return null;
+        }
+        load();
+        final TLRPC.TL_user u = new TLRPC.TL_user();
+        u.id = selfId();
+        u.access_hash = 1;
+        u.self = true;
+        applyPrefs(u);
+        u.status = new TLRPC.TL_userStatusOnline();
+        fixFlags(u);
+        return u;
+    }
+
+    private static TLRPC.User findByUsername(String un) {
+        if (un == null) return null;
+        final String u = un.replace("@", "");
+        if (u.equalsIgnoreCase("GiftStudioBot")) return bot();
+        if (u.equalsIgnoreCase("BotFather")) return fatherUser();
+        final Person p = personByUsername(u);
+        if (p != null) return personUser(p);
+        final String mine = prefs().getString("username", "");
+        if (!mine.isEmpty() && mine.equalsIgnoreCase(u)) return self(acc());
+        for (String c : collUsernames()) {
+            if (c.equalsIgnoreCase(u)) return self(acc());
+        }
+        return null;
+    }
+
+    private static org.telegram.tgnet.tl.TL_bots.TL_botInfo plainBotInfo(long uid, String desc) {
+        final org.telegram.tgnet.tl.TL_bots.TL_botInfo bi = new org.telegram.tgnet.tl.TL_bots.TL_botInfo();
+        bi.user_id = uid;
+        bi.description = desc;
+        final String[][] cmds = uid == FATHER_ID
+                ? new String[][]{{"newbot", "Создать бота"}, {"mybots", "Мои боты"}, {"setname", "Сменить имя"}, {"setdescription", "Описание"}, {"setreply", "Ответ бота"}, {"deletebot", "Удалить бота"}}
+                : new String[][]{{"start", "Начать"}};
+        for (String[] c : cmds) {
+            final TLRPC.TL_botCommand bc = new TLRPC.TL_botCommand();
+            bc.command = c[0];
+            bc.description = c[1];
+            bi.commands.add(bc);
+        }
+        bi.flags = 1 | 4;
+        return bi;
+    }
+
+    private static JSONArray peopleJson() throws Exception {
+        final JSONArray a = new JSONArray();
+        for (Person p : persons) {
+            final JSONObject j = new JSONObject();
+            j.put("id", p.id);
+            j.put("first", p.first);
+            j.put("last", p.last);
+            j.put("username", p.username);
+            j.put("about", p.about);
+            j.put("reply", p.reply);
+            j.put("bot", p.bot);
+            j.put("verified", p.verified);
+            j.put("premium", p.premium);
+            a.put(j);
+        }
+        return a;
+    }
+
+    private static String apiPeople(int account, String path, JSONObject in) throws Exception {
+        switch (path) {
+            case "/api/person/save": {
+                Person p = in.optLong("id", 0) != 0 ? personById(in.getLong("id")) : null;
+                if (p == null) {
+                    p = new Person();
+                    p.id = newPersonId();
+                    persons.add(p);
+                }
+                p.first = in.optString("first", p.first).trim();
+                if (p.first.isEmpty()) p.first = "User";
+                p.last = in.optString("last", p.last).trim();
+                p.username = in.optString("username", p.username).replace("@", "").trim();
+                p.about = in.optString("about", p.about);
+                p.reply = in.optString("reply", p.reply);
+                p.bot = in.optBoolean("bot", p.bot);
+                p.verified = in.optBoolean("verified", p.verified);
+                p.premium = in.optBoolean("premium", p.premium);
+                savePersons();
+                return "{\"ok\":true,\"id\":" + p.id + "}";
+            }
+            case "/api/person/delete": {
+                final Person p = personById(in.getLong("id"));
+                if (p != null) {
+                    persons.remove(p);
+                    savePersons();
+                }
+                return "{\"ok\":true}";
+            }
+            case "/api/person/say": {
+                final Person p = personById(in.getLong("id"));
+                final String text = in.optString("text", "");
+                if (p == null || text.isEmpty()) return "{\"ok\":false,\"error\":\"bad request\"}";
+                say(account, p.id, text, 100);
+                return "{\"ok\":true}";
+            }
+            case "/api/person/gift": {
+                final Person p = personById(in.getLong("id"));
+                final Def d = defById(in.getLong("def"));
+                if (p == null || d == null) return "{\"ok\":false,\"error\":\"bad request\"}";
+                final boolean unique = in.optBoolean("unique", false);
+                d.sold++;
+                saveDefs();
+                addMyGift(account, d, unique, unique, p.id);
+                refreshShop(account);
+                return "{\"ok\":true}";
+            }
+            default:
+                return null;
         }
     }
 }
