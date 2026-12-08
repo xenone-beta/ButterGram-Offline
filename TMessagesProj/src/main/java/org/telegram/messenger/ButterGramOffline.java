@@ -3301,16 +3301,16 @@ public class ButterGramOffline {
         }
         o.put("accounts", accs);
         final JSONArray cj = new JSONArray();
-        for (Chat c : chats) {
+        for (Chat chat : chats) {
             final JSONObject j = new JSONObject();
-            j.put("id", c.id);
-            j.put("title", c.title);
-            j.put("about", c.about);
-            j.put("username", c.username);
-            j.put("broadcast", c.broadcast);
-            j.put("ava", avaId(-c.id) != 0);
+            j.put("id", chat.cid);
+            j.put("title", chat.title);
+            j.put("about", chat.about);
+            j.put("username", chat.username);
+            j.put("broadcast", chat.broadcast);
+            j.put("ava", avaId(-chat.cid) != 0);
             final JSONArray ma = new JSONArray();
-            for (long m : c.members) ma.put(m);
+            for (long m : chat.members) ma.put(m);
             j.put("members", ma);
             cj.put(j);
         }
