@@ -3303,12 +3303,12 @@ public class ButterGramOffline {
         final JSONArray cj = new JSONArray();
         for (Chat chat : chats) {
             final JSONObject j = new JSONObject();
-            j.put("id", chat.cid);
+            j.put("id", chat.id);
             j.put("title", chat.title);
             j.put("about", chat.about);
             j.put("username", chat.username);
             j.put("broadcast", chat.broadcast);
-            j.put("ava", avaId(-chat.cid) != 0);
+            j.put("ava", avaId(-chat.id) != 0);
             final JSONArray ma = new JSONArray();
             for (long m : chat.members) ma.put(m);
             j.put("members", ma);
