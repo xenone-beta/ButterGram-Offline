@@ -43,8 +43,19 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Decode Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > release.jks
+
       - name: Build APK
         shell: bash
+        env:
+          KEYSTORE_FILE: ${{ github.workspace }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -o pipefail
           ./gradlew --no-daemon :TMessagesProj_AppStandalone:assembleAfatStandalone --console=plain 2>&1 | tee build.log
@@ -58,6 +69,24 @@ jobs:
             grep -nE "error:|^e: |What went wrong|Execution failed|FAILED|Error: " build.log | grep -v "at org.gradle" | head -60
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Sign APK (fallback if Gradle did not sign)
+        env:
+          KEYSTORE_FILE: ${{ github.workspace }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          APK=$(find TMessagesProj_AppStandalone/build/outputs/apk -name '*.apk' | head -n 1)
+          BT=$(ls -d "$ANDROID_HOME/build-tools"/* | sort -V | tail -n 1)
+          "$BT/apksigner" sign \
+            --ks "$KEYSTORE_FILE" \
+            --ks-pass "pass:$KEYSTORE_PASSWORD" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --key-pass "pass:$KEY_PASSWORD" \
+            --out "$APK.signed" "$APK"
+          mv "$APK.signed" "$APK"
+          "$BT/apksigner" verify --verbose "$APK"
 
       - name: Name the APK
         run: |
@@ -73,7 +102,6 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-      # A release gives a direct APK link (no zip wrapper). It must never fail the build, the artifact above is the fallback.
       - name: Publish the APK as a pre-release
         continue-on-error: true
         env:
