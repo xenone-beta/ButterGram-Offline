@@ -61,7 +61,7 @@ const K=new URLSearchParams(location.search).get('k')||sessionStorage.getItem('k
 try{sessionStorage.setItem('k',K)}catch(e){}
 try{const w=window.TelegramWebviewProxy;if(w){w.postEvent('web_app_ready','');w.postEvent('web_app_expand','');w.postEvent('web_app_set_header_color',JSON.stringify({color_key:'bg_color'}))}}catch(e){}
 let S=null,tab='gifts',stack=[],form={};
-const TABS=[['gifts','🎁','Подарки'],['people','👥','Люди'],['badges','✅','Значки'],['profile','👤','Профиль'],['more','⚙️','Ещё']];
+const TABS=[['gifts','🎁','Подарки'],['people','👥','Люди'],['wallet','⭐','Кошелёк'],['profile','👤','Профиль'],['more','⚙️','Ещё']];
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const toast=t=>{const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(()=>e.style.display='none',1800)};
 async function api(p,b,raw,q){try{const r=await fetch(p+(q?'?'+q:''),{method:'POST',headers:{'X-K':K},body:raw||JSON.stringify(b||{})});const j=await r.json();if(j.ok===false)toast('Ошибка: '+(j.error||''));return j}catch(e){toast('Нет связи');return{ok:false}}}
@@ -89,10 +89,10 @@ function render(){
 const pages={
 gifts(){bar('Подарки',0,['＋',()=>go('gift',0)]);
  return `<div class="hero"><div class="av">🎁</div><h2>Gift Studio</h2><p>Магазин подарков · баланс ${S.profile.stars} ⭐</p></div>`+
- grp('Магазин')+(S.gifts.map(g=>`<div class="cell" onclick="go('gift',${g.id})"><div class="ic">${esc(g.glyph)}</div><div class="mid"><b>${esc(g.title)}${g.file?'<span class="tag">tgs</span>':''}</b><small>${g.supply?g.sold+' из '+g.supply:'без лимита'}${g.issuer?' · '+esc(g.issuer):''}</small></div><div class="val">${g.price} ⭐</div><div class="chev">›</div></div>`).join('')||'<div class="empty">Пока нет подарков</div>')+end('Подарки из этого списка появляются в окне «Подарить» в Telegram.')},
-gift(id){const g=id?S.gifts.find(x=>x.id==id):{title:'',supply:100,price:50,issuer:'',glyph:'🎁'};
+ grp('Магазин')+(S.gifts.map(g=>`<div class="cell" onclick="go('gift',${g.id})"><div class="ic">${esc(g.glyph)}</div><div class="mid"><b>${esc(g.title)}${g.file?'<span class="tag">tgs</span>':''}</b><small>${g.supply?g.sold+' из '+g.supply:'без лимита'}${g.issuer?' · '+esc(g.issuer):''}${g.upgrade?' · улучшение '+g.upgrade+' ⭐':''}</small></div><div class="val">${g.price} ⭐</div><div class="chev">›</div></div>`).join('')||'<div class="empty">Пока нет подарков</div>')+end('Подарки из этого списка появляются в окне «Подарить» в Telegram.')},
+gift(id){const g=id?S.gifts.find(x=>x.id==id):{title:'',supply:100,price:50,upgrade:0,issuer:'',glyph:'🎁'};
  bar(id?g.title:'Новый подарок',['Подарки',back],null);mainBtn('Сохранить',`saveGift(${id})`);
- return `<div class="hero"><div class="av">${esc(g.glyph)}</div></div>`+grp()+fld('e_glyph','Эмодзи',g.glyph)+fld('e_title','Название',g.title)+fld('e_supply','Тираж (0 — без лимита)',g.supply,'','number')+fld('e_price','Цена в звёздах',g.price,'','number')+fld('e_issuer','Издатель (username, me, bot или пусто)',g.issuer)+end()+
+ return `<div class="hero"><div class="av">${esc(g.glyph)}</div></div>`+grp()+fld('e_glyph','Эмодзи',g.glyph)+fld('e_title','Название',g.title)+fld('e_supply','Тираж (0 — без лимита)',g.supply,'','number')+fld('e_price','Цена в звёздах',g.price,'','number')+fld('e_upgrade','Цена улучшения в ⭐ (0 — без улучшения)',g.upgrade||0,'','number')+fld('e_issuer','Издатель (username, me, bot или пусто)',g.issuer)+end()+
  (id?grp('Файл анимации')+`<button class="act" onclick="pick(f=>upload('gift',${id},f))">Загрузить .tgs / .webp / .png${g.file?' (заменить)':''}</button>`+end():'')+
  (id?grp('Действия')+`<button class="act" onclick="give(${id},true)">Выдать себе уникальный</button><button class="act" onclick="give(${id},false)">Выдать себе обычный</button><button class="act red" onclick="delGift(${id})">Удалить из магазина</button>`+end():'')},
 people(){bar('Люди',0,['＋',()=>go('person',0)]);
@@ -103,46 +103,58 @@ person(id){const p=id?S.people.find(x=>x.id==id):{first:'',last:'',username:'',a
  let h=grp()+fld('p_first','Имя',p.first)+fld('p_last','Фамилия',p.last)+fld('p_username','Username',p.username)+area('p_about','О себе',p.about)+area('p_reply','Автоответ бота',p.reply)+end()+
  grp()+tgl('Бот',p.bot,"form.bot=this.checked")+tgl('Верифицирован',p.verified,"form.verified=this.checked")+tgl('Premium',p.premium,"form.premium=this.checked")+end();
  form={bot:p.bot,verified:p.verified,premium:p.premium};
- if(id){h+=grp('Написать от его имени')+area('p_say','Сообщение','')+`<button class="act" onclick="personSay(${id})">Отправить мне</button>`+end()+
- grp('Подарить мне подарок')+`<label class="fld"><span>Подарок</span><select id="p_gift">${S.gifts.map(g=>`<option value="${g.id}">${esc(g.glyph+' '+g.title)}</option>`).join('')}</select></label>`+tgl('Уникальный (коллекционный)',false,"form.ug=this.checked")+`<button class="act" onclick="personGift(${id})">Подарить</button>`+end()+
+ if(id){h+=grp('Аватарка')+`<button class="act" onclick="avaUpload('${id}')">Загрузить аватарку${p.ava?' (заменить)':''}</button>`+(p.ava?`<button class="act red" onclick="avaClear('${id}')">Убрать аватарку</button>`:'')+end()+grp('Написать от его имени')+area('p_say','Сообщение','')+`<button class="act" onclick="personSay(${id})">Отправить мне</button>`+end()+
+ grp('Подарить мне подарок')+`<label class="fld"><span>Подарок</span><select id="p_gift">${S.gifts.map(g=>`<option value="${g.id}">${esc(g.glyph+' '+g.title)}</option>`).join('')}</select></label>`+fld('p_gcomment','Комментарий к подарку','','Текст под подарком')+tgl('Уникальный (коллекционный)',false,"form.ug=this.checked")+tgl('Скрыть отправителя (анонимно)',false,"form.hid=this.checked")+`<button class="act" onclick="personGift(${id})">Подарить</button>`+end()+
  grp()+`<button class="act red" onclick="delPerson(${id})">Удалить контакт</button>`+end()}
  return h},
-badges(){bar('Значки',0,['＋',()=>go('badge',0)]);const cur=S.profile.badge;
+badges(){bar('Значки',stack.length?['Ещё',back]:0,['＋',()=>go('badge',0)]);const cur=S.profile.badge;
  return `<div class="hero"><div class="av" style="background:linear-gradient(135deg,#3390ec,#6ab3f3)">✅</div><h2>Верификации</h2><p>Свои значки вроде Major или Hold рядом с именем в профиле</p></div>`+
  grp('Мои значки')+(S.badges.map(b=>`<div class="cell" onclick="go('badge',${b.id})"><div class="ic">${esc(b.glyph)}</div><div class="mid"><b>${esc(b.title)}${b.file?'<span class="tag">tgs</span>':''}</b><small>${esc(b.desc)||'без описания'}</small></div>${b.id==cur?'<div class="val" style="color:var(--green)">активен</div>':''}<div class="chev">›</div></div>`).join('')||'<div class="empty">Нет значков. Нажмите ＋</div>')+end('Пока активен свой значок, синяя галочка скрыта.')},
 badge(id){const b=id?S.badges.find(x=>x.id==id):{title:'',desc:'',glyph:'✅'};const cur=S.profile.badge;
  bar(id?b.title:'Новый значок',['Значки',back],null);mainBtn('Сохранить',`saveBadge(${id})`);
  return `<div class="hero"><div class="av">${esc(b.glyph)}</div></div>`+grp()+fld('b_glyph','Эмодзи',b.glyph)+fld('b_title','Название',b.title)+area('b_desc','Описание в профиле',b.desc)+end()+
  (id?grp()+`<button class="act" onclick="pick(f=>upload('badge',${id},f))">Загрузить иконку .tgs / .png</button><button class="act" onclick="setBadge(${b.id==cur?0:id})">${b.id==cur?'Снять с профиля':'Показать в профиле'}</button><button class="act red" onclick="delBadge(${id})">Удалить</button>`+end():'')},
+wallet(){bar('Кошелёк',0,null);const p=S.profile,fm=n=>String(n).replace(/\B(?=(\d{3})+(?!\d))/g,' ');
+ const row=t=>{const g=t.ton,a=g?t.amount/1e9:t.amount,pos=a>=0;return `<div class="cell nl"><div class="ic">${g?'💎':'⭐'}</div><div class="mid"><b>${esc(t.title||'Операция')}</b><small>${new Date(t.date*1000).toLocaleString('ru')}${t.desc?' · '+esc(t.desc):''}</small></div><div class="val" style="color:${pos?'#31b545':'#e53935'}">${pos?'+':'−'}${g?Math.abs(a).toFixed(2)+' GRAM':fm(Math.abs(a))+' ⭐'}</div></div>`};
+ return `<div class="hero"><div class="av" style="background:linear-gradient(135deg,#f6a93b,#f2c94c)">⭐</div><h2>${fm(p.stars)} ⭐</h2><p>${(p.gram/1e9).toFixed(2)} GRAM</p></div>`+
+ grp('Изменить баланс')+fld('w_stars','Звёзды',p.stars,'','number')+`<button class="act" onclick="setBal('stars','w_stars')">Установить звёзды</button>`+fld('w_gram','GRAM',(p.gram/1e9).toFixed(4),'','number')+`<button class="act" onclick="setBal('gram','w_gram')">Установить GRAM</button>`+end('Изменение баланса записывается в историю.')+
+ grp('Добавить операцию')+fld('w_title','Название','','Например: Покупка')+fld('w_amount','Сумма (минус — трата)','','','number')+`<label class="fld"><span>Валюта</span><select id="w_cur"><option value="stars">⭐ Звёзды</option><option value="gram">GRAM</option></select></label><button class="act" onclick="addTx()">Провести</button>`+end()+
+ grp('История')+(S.txs.map(row).join('')||'<div class="empty">Операций пока нет</div>')+end('Покупки и улучшения подарков появляются здесь и в разделе звёзд Telegram.')+
+ (S.txs.length?grp()+`<button class="act red" onclick="api('/api/tx/clear').then(load)">Очистить историю</button>`+end():'')},
 profile(){const p=S.profile;bar('Профиль',0,null);mainBtn('Сохранить','saveProfile()',1);
  return `<div class="hero"><div class="av">${esc((p.name||'?')[0])}</div><h2>${esc(p.name+' '+p.last)}</h2><p>${p.username?'@'+esc(p.username):'без username'}${p.phone?' · +'+esc(p.phone):''}</p></div>`+
- grp()+fld('p_name','Имя',p.name)+fld('p_last','Фамилия',p.last)+fld('p_username','Username',p.username)+fld('p_phone','Телефон',p.phone)+area('p_about','О себе',p.about)+fld('p_stars','Баланс звёзд',p.stars,'','number')+end()+
+ grp('Аватарка')+`<button class="act" onclick="avaUpload('self')">Загрузить аватарку${p.ava?' (заменить)':''}</button>`+(p.ava?`<button class="act red" onclick="avaClear('self')">Убрать аватарку</button>`:'')+end()+grp()+fld('p_name','Имя',p.name)+fld('p_last','Фамилия',p.last)+fld('p_username','Username',p.username)+fld('p_phone','Телефон',p.phone)+area('p_about','О себе',p.about)+end()+
  grp('Статусы')+tgl('Premium',p.premium,"api('/api/profile',{premium:this.checked}).then(load)")+tgl('Синяя галочка',p.verified,"api('/api/profile',{verified:this.checked}).then(load)")+tgl('Scam',p.scam,"api('/api/profile',{scam:this.checked}).then(load)")+tgl('Fake',p.fake,"api('/api/profile',{fake:this.checked}).then(load)")+end()},
 more(){bar('Ещё',0,null);
  const c=(ic,t,s,pg)=>`<div class="cell" onclick="go('${pg}')"><div class="ic">${ic}</div><div class="mid"><b>${t}</b><small>${s}</small></div><div class="chev">›</div></div>`;
- return grp('Разделы')+c('💎','Коллекционное','username и номера',"coll")+c('🧾','Мои подарки',S.mine.length+' шт.','mine')+c('💬','Сообщения','от Telegram и Gift Studio','msg')+c('🪵','Журнал','ошибки и события','log')+end()},
+ return grp('Разделы')+c('💎','Коллекционное','username и номера',"coll")+c('✅','Значки','верификации в профиле','badges')+c('🧾','Мои подарки',S.mine.length+' шт.','mine')+c('💬','Сообщения','от Telegram и Gift Studio','msg')+c('🪵','Журнал','ошибки и события','log')+end()},
 coll(){bar('Коллекционное',['Ещё',back],null);
  return grp('Коллекционные username')+(S.coll.usernames.map(u=>`<div class="cell nl"><div class="mid"><b>@${esc(u)}</b></div><button class="act red" style="width:auto;padding:4px 8px" onclick="collDel('username','${esc(u)}')">Убрать</button></div>`).join('')||'<div class="empty" style="padding:14px">Нет</div>')+fld('c_user','Новый username','','username')+`<button class="act" onclick="collAdd('username',val('c_user'))">Добавить</button>`+end()+
  grp('Коллекционный номер')+`<div class="cell nl"><div class="mid"><b>${S.coll.phone?'+'+esc(S.coll.phone):'Нет'}</b></div></div>`+fld('c_num','Цифры (пусто — случайный +888…)','','888…')+`<button class="act" onclick="collAdd('number',val('c_num'))">Задать номер</button>${S.coll.phone?`<button class="act red" onclick="collDel('number','')">Убрать номер</button>`:''}`+end()},
 mine(){bar('Мои подарки',['Ещё',back],null);
- return grp()+(S.mine.map(m=>`<div class="cell"><div class="ic">${esc(m.glyph)}</div><div class="mid"><b>${esc(m.title)}</b><small>${m.unique?'коллекционный №'+m.num:'обычный'}</small></div></div>`).join('')||'<div class="empty">Подарков нет</div>')+end()+(S.mine.length?grp()+`<button class="act red" onclick="api('/api/gift/clear').then(load)">Удалить все</button>`+end():'')},
+ return grp()+(S.mine.map(m=>`<div class="cell"><div class="ic">${esc(m.glyph)}</div><div class="mid"><b>${esc(m.title)}</b><small>${m.unique?'коллекционный №'+m.num:'обычный'}${m.comment?' · «'+esc(m.comment)+'»':''}${m.hidden?' · анонимно':''}</small></div>${m.upgradable?`<button class="act" style="width:auto;padding:4px 8px" onclick="upMine(${m.uid})">Улучшить</button>`:''}</div>`).join('')||'<div class="empty">Подарков нет</div>')+end()+(S.mine.length?grp()+`<button class="act red" onclick="api('/api/gift/clear').then(load)">Удалить все</button>`+end():'')},
 msg(){bar('Сообщения',['Ещё',back],null);
  return grp('Отправить мне сообщение')+area('m_text','Текст','')+`<button class="act" onclick="sendMsg('sys')">От Telegram (777000)</button><button class="act" onclick="sendMsg('bot')">От Gift Studio</button>`+end()},
 log(){bar('Журнал',['Ещё',back],['Очистить',()=>api('/api/logs/clear').then(load)]);return `<div class="grp"><pre>${esc(S.logs.join('\n'))||'пусто'}</pre></div>`}
 };
-async function saveGift(id){const j=await api('/api/gift/save',{id,glyph:val('e_glyph'),title:val('e_title'),supply:+val('e_supply'),price:+val('e_price'),issuer:val('e_issuer')});if(j.ok){toast('Сохранено');await load();if(!id){stack[stack.length-1].arg=j.id;render()}}}
-async function give(id,u){const c=+(prompt('Сколько штук?','1')||0);if(!c)return;if((await api('/api/gift/give',{id,unique:u,count:c})).ok){toast('Выдано — смотрите в Избранном');load()}}
+async function saveGift(id){const j=await api('/api/gift/save',{id,glyph:val('e_glyph'),title:val('e_title'),supply:+val('e_supply'),price:+val('e_price'),upgrade:+val('e_upgrade'),issuer:val('e_issuer')});if(j.ok){toast('Сохранено');await load();if(!id){stack[stack.length-1].arg=j.id;render()}}}
+async function give(id,u){const c=+(prompt('Сколько штук?','1')||0);if(!c)return;const cm=prompt('Комментарий к подарку (можно пусто)','')||'';if((await api('/api/gift/give',{id,unique:u,count:c,comment:cm})).ok){toast('Выдано — смотрите в Избранном');load()}}
 async function delGift(id){if(confirm('Удалить из магазина?')){await api('/api/gift/delete',{id});stack=[];load()}}
 async function savePerson(id){const j=await api('/api/person/save',{id,first:val('p_first'),last:val('p_last'),username:val('p_username'),about:val('p_about'),reply:val('p_reply'),bot:form.bot,verified:form.verified,premium:form.premium});if(j.ok){toast('Сохранено');await load();if(!id){stack[stack.length-1].arg=j.id;render()}}}
 async function personSay(id){const t=val('p_say');if(!t)return;if((await api('/api/person/say',{id,text:t})).ok){toast('Отправлено');document.getElementById('p_say').value=''}}
-async function personGift(id){if((await api('/api/person/gift',{id,def:+val('p_gift'),unique:!!form.ug})).ok){toast('Подарок отправлен');load()}}
+async function personGift(id){if((await api('/api/person/gift',{id,def:+val('p_gift'),unique:!!form.ug,comment:val('p_gcomment'),hidden:!!form.hid})).ok){toast('Подарок отправлен');load()}}
 async function delPerson(id){if(confirm('Удалить контакт?')){await api('/api/person/delete',{id});stack=[];load()}}
 async function saveBadge(id){const j=await api('/api/badge/save',{id,glyph:val('b_glyph'),title:val('b_title'),desc:val('b_desc')});if(j.ok){toast('Сохранено');await load();if(!id){stack[stack.length-1].arg=j.id;render()}}}
 async function setBadge(id){await api('/api/badge/set',{id});toast('Готово');load()}
 async function delBadge(id){if(confirm('Удалить значок?')){await api('/api/badge/delete',{id});stack=[];load()}}
-async function saveProfile(){if((await api('/api/profile',{name:val('p_name'),last:val('p_last'),username:val('p_username'),about:val('p_about'),phone:val('p_phone'),stars:+val('p_stars')})).ok){toast('Сохранено');load()}}
+async function saveProfile(){if((await api('/api/profile',{name:val('p_name'),last:val('p_last'),username:val('p_username'),about:val('p_about'),phone:val('p_phone'),})).ok){toast('Сохранено');load()}}
 async function collAdd(kind,value){await api('/api/coll',{kind,value});toast('Готово');load()}
 async function collDel(kind,value){await api('/api/coll',{kind,value,remove:true});load()}
 async function sendMsg(to){const t=val('m_text');if(!t)return;await api('/api/msg',{to,text:t});toast('Отправлено');document.getElementById('m_text').value=''}
+async function setBal(cur,id){const v=val(id);if(v==='')return;if((await api('/api/wallet/set',{cur,value:+v})).ok){toast('Баланс обновлён');load()}}
+async function addTx(){const a=+val('w_amount');if(!a)return;if((await api('/api/tx/add',{cur:val('w_cur'),amount:a,title:val('w_title')})).ok){toast('Готово');load()}}
+async function upMine(uid){if((await api('/api/mine/upgrade',{uid})).ok){toast('Подарок улучшен');load()}}
+function avaUpload(target){pick(f=>{const im=new Image();im.onload=async()=>{const k=Math.min(1,800/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);c.getContext('2d').drawImage(im,0,0,c.width,c.height);const j=await api('/api/avatar',{target,data:c.toDataURL('image/jpeg',.9)});if(j.ok){toast('Аватарка обновлена');load()}};im.src=URL.createObjectURL(f)})}
+async function avaClear(target){if((await api('/api/avatar',{target,clear:true})).ok){toast('Убрана');load()}}
 load().catch(e=>{$('#view').innerHTML='<div class="empty">Нет связи с локальным сервером<br>'+esc(e)+'</div>'});
 </script></body></html>

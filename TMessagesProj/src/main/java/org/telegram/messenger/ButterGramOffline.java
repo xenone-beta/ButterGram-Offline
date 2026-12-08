@@ -228,6 +228,7 @@ public class ButterGramOffline {
         u.scam = prefs().getBoolean("scam", false);
         u.fake = prefs().getBoolean("fake", false);
         u.bot_verification_icon = hasBadge ? badge : 0;
+        u.photo = profilePhotoOf(selfId());
         final String un = prefs().getString("username", "");
         u.username = un.isEmpty() ? null : un;
         u.usernames = new ArrayList<>();
@@ -860,16 +861,36 @@ public class ButterGramOffline {
                 throw new IllegalStateException("ERR:STARGIFT_USAGE_LIMITED");
             }
             final long bal = prefs().getLong("stars", 100000L);
-            if (bal < d.price) {
+            final long cost = d.price + (ig.include_upgrade ? d.upgrade : 0);
+            if (bal < cost) {
                 throw new IllegalStateException("ERR:BALANCE_TOO_LOW");
             }
-            prefs().edit().putLong("stars", bal - d.price).apply();
+            final String cmt = ig.message != null && ig.message.text != null ? ig.message.text : "";
+            final long target = isSelfPeer(ig.peer) ? selfId() : toId(ig.peer);
+            setStars(account, bal - cost);
+            tx(account, -cost, false, d.title, (cmt.isEmpty() ? "" : cmt + " · ") + (ig.hide_name ? "анонимно" : "подарок"), target);
             d.sold++;
             saveDefs();
-            if (isSelfPeer(ig.peer)) {
-                addMyGift(account, d, ig.include_upgrade, false);
+            if (target == selfId()) {
+                final MyGift mg = addMyGift(account, d, false, false, 0, cmt, ig.hide_name);
+                if (ig.include_upgrade && d.upgrade > 0) {
+                    mg.unique = true;
+                    mg.pinned = true;
+                    saveMyGifts();
+                }
+            } else {
+                final MyGift mg = new MyGift();
+                mg.uid = 6000000000000L + (random.nextLong() & 0xffffffffL);
+                mg.def = d.id;
+                mg.num = Math.max(1, d.sold);
+                mg.comment = cmt;
+                mg.hidden = ig.hide_name;
+                mg.from = selfId();
+                mg.date = now();
+                mg.bd = random.nextInt(BACKDROPS.length);
+                giftMessage(account, target, true, mg, d);
             }
-            botSay(account, "Куплен подарок " + d.glyph + " " + d.title + " за " + d.price + " ⭐" + (isSelfPeer(ig.peer) ? " — он в вашем профиле" : ""));
+            botSay(account, "Куплен подарок " + d.glyph + " " + d.title + " за " + cost + " ⭐" + (target == selfId() ? " — он в вашем профиле" : ""));
             final TLRPC.TL_payments_paymentResult pr = new TLRPC.TL_payments_paymentResult();
             final TLRPC.TL_updates upd = new TLRPC.TL_updates();
             upd.date = now();
@@ -878,12 +899,75 @@ public class ButterGramOffline {
             return pr;
         }
         if (req instanceof TL_stars.TL_payments_getStarsStatus) {
-            if (((TL_stars.TL_payments_getStarsStatus) req).ton) {
-                return null;
+            return statusOf(account, ((TL_stars.TL_payments_getStarsStatus) req).ton, false);
+        }
+        if (req instanceof TL_stars.TL_payments_getStarsTransactions) {
+            final TL_stars.TL_payments_getStarsTransactions q = (TL_stars.TL_payments_getStarsTransactions) req;
+            return statusOf(account, q.ton, true);
+        }
+        if (req instanceof TL_stars.getStarGiftUpgradePreview) {
+            final Def d = defById(((TL_stars.getStarGiftUpgradePreview) req).gift_id);
+            final TL_stars.starGiftUpgradePreview p = new TL_stars.starGiftUpgradePreview();
+            if (d != null) {
+                for (int i = 0; i < 4; i++) {
+                    final MyGift tmp = new MyGift();
+                    tmp.uid = 1;
+                    tmp.num = i + 1;
+                    tmp.bd = i * 3;
+                    final TL_stars.TL_starGiftUnique u = uniqueOf(account, d, tmp);
+                    if (i == 0) {
+                        p.sample_attributes.add(u.attributes.get(0));
+                        p.sample_attributes.add(u.attributes.get(1));
+                    }
+                    p.sample_attributes.add(u.attributes.get(2));
+                }
+                final TL_stars.StarGiftUpgradePrice pr = new TL_stars.StarGiftUpgradePrice();
+                pr.date = now();
+                pr.upgrade_stars = d.upgrade;
+                p.prices.add(pr);
             }
-            final TL_stars.TL_payments_starsStatus r = new TL_stars.TL_payments_starsStatus();
-            r.balance = TL_stars.StarsAmount.ofStars(prefs().getLong("stars", 100000L));
-            return r;
+            return p;
+        }
+        if (req instanceof TL_stars.upgradeStarGift) {
+            final MyGift m = giftByInput(((TL_stars.upgradeStarGift) req).stargift);
+            if (m == null || m.unique) {
+                throw new IllegalStateException("ERR:STARGIFT_ID_INVALID");
+            }
+            final Def d = defById(m.def);
+            if (d == null) {
+                throw new IllegalStateException("ERR:STARGIFT_ID_INVALID");
+            }
+            final long bal = prefs().getLong("stars", 100000L);
+            if (bal < d.upgrade) {
+                throw new IllegalStateException("ERR:BALANCE_TOO_LOW");
+            }
+            setStars(account, bal - d.upgrade);
+            tx(account, -d.upgrade, false, "Улучшение: " + d.title, "#" + m.num, selfId());
+            Rec orig = null;
+            for (Rec x : records) {
+                if (x.mid == m.uid && x.mkind.equals("sgift")) orig = x;
+            }
+            m.unique = true;
+            m.pinned = true;
+            saveMyGifts();
+            final Rec r = add(orig == null ? selfId() : orig.peer, orig == null || orig.out, "");
+            r.mkind = "ugift";
+            r.mid = m.uid;
+            r.mname = String.valueOf(d.id);
+            r.mmime = m.comment;
+            r.mpath = m.hidden ? "h" : "";
+            save();
+            final TL_update.TL_updateNewMessage un = new TL_update.TL_updateNewMessage();
+            un.message = build(r, false);
+            un.pts = MessagesStorage.getInstance(account).getLastPtsValue() + 1;
+            un.pts_count = 1;
+            final TLRPC.TL_updates upd = new TLRPC.TL_updates();
+            upd.updates.add(un);
+            addUsers(upd.users, account);
+            upd.date = now();
+            upd.seq = 0;
+            refreshGifts(account);
+            return upd;
         }
         if (req instanceof TLRPC.TL_messages_getCustomEmojiDocuments) {
             final org.telegram.tgnet.Vector<TLRPC.Document> v = new org.telegram.tgnet.Vector<>(TLRPC.Document::TLdeserialize);
@@ -916,6 +1000,45 @@ public class ButterGramOffline {
             self(account).username = nu == null || nu.isEmpty() ? null : nu;
             applySelf(account);
             return self(account);
+        }
+        if (req instanceof TLRPC.TL_photos_uploadProfilePhoto) {
+            final TLRPC.TL_photos_uploadProfilePhoto q = (TLRPC.TL_photos_uploadProfilePhoto) req;
+            final long uid = inputUserId(q.bot);
+            if (q.file == null) {
+                throw new IllegalStateException("ERR:PHOTO_INVALID");
+            }
+            final File got = assemble(q.file.id, Math.max(1, q.file.parts), "avatar.jpg");
+            if (got == null || !got.exists() || !setAvatar(account, uid, got)) {
+                throw new IllegalStateException("ERR:PHOTO_INVALID");
+            }
+            final TLRPC.TL_photos_photo r = new TLRPC.TL_photos_photo();
+            r.photo = avatarPhoto(uid);
+            r.users.add(self(account));
+            return r;
+        }
+        if (req instanceof TLRPC.TL_photos_updateProfilePhoto) {
+            final TLRPC.TL_photos_photo r = new TLRPC.TL_photos_photo();
+            r.photo = avatarPhoto(selfId());
+            if (r.photo == null) {
+                throw new IllegalStateException("ERR:PHOTO_INVALID");
+            }
+            r.users.add(self(account));
+            return r;
+        }
+        if (req instanceof TLRPC.TL_photos_getUserPhotos) {
+            final long uid = inputUserId(((TLRPC.TL_photos_getUserPhotos) req).user_id);
+            final TLRPC.TL_photos_photos r = new TLRPC.TL_photos_photos();
+            final TLRPC.TL_photo p = avatarPhoto(uid);
+            if (p != null) {
+                r.photos.add(p);
+            }
+            final TLRPC.User u = userOf(uid);
+            if (u != null) r.users.add(u);
+            return r;
+        }
+        if (req instanceof TLRPC.TL_photos_deletePhotos) {
+            clearAvatar(account, selfId());
+            return new org.telegram.tgnet.Vector<TLRPC.Document>(TLRPC.Document::TLdeserialize);
         }
         if (req instanceof TL_stars.getSavedStarGifts) {
             final TL_stars.TL_payments_savedStarGifts r = new TL_stars.TL_payments_savedStarGifts();
@@ -976,6 +1099,7 @@ public class ButterGramOffline {
         String issuer = "";
         String glyph = "🎁";
         String file = "";
+        long upgrade;
     }
 
     private static final class MyGift {
@@ -986,6 +1110,9 @@ public class ButterGramOffline {
         boolean pinned;
         int date;
         int bd;
+        long from;
+        String comment = "";
+        boolean hidden;
     }
 
     private static final class Badge {
@@ -1055,6 +1182,7 @@ public class ButterGramOffline {
                     d.issuer = o.optString("issuer", "");
                     d.glyph = o.optString("glyph", "🎁");
                     d.file = o.optString("file", "");
+                    d.upgrade = o.optLong("upgrade", 0);
                     defs.add(d);
                 }
             }
@@ -1069,6 +1197,9 @@ public class ButterGramOffline {
                 m.pinned = o.getBoolean("pinned");
                 m.date = o.getInt("date");
                 m.bd = o.getInt("bd");
+                m.from = o.optLong("from", 0);
+                m.comment = o.optString("comment", "");
+                m.hidden = o.optBoolean("hidden", false);
                 myGifts.add(m);
             }
             final JSONArray ba = new JSONArray(prefs().getString("badges", "[]"));
@@ -1100,6 +1231,7 @@ public class ButterGramOffline {
                 o.put("issuer", d.issuer);
                 o.put("glyph", d.glyph);
                 o.put("file", d.file);
+                o.put("upgrade", d.upgrade);
                 arr.put(o);
             }
             prefs().edit().putString("defs", arr.toString()).apply();
@@ -1120,6 +1252,9 @@ public class ButterGramOffline {
                 o.put("pinned", m.pinned);
                 o.put("date", m.date);
                 o.put("bd", m.bd);
+                o.put("from", m.from);
+                o.put("comment", m.comment);
+                o.put("hidden", m.hidden);
                 arr.put(o);
             }
             prefs().edit().putString("mygifts", arr.toString()).apply();
@@ -1281,6 +1416,10 @@ public class ButterGramOffline {
         g.sticker = makeDoc(account, d.id, d.glyph, false, d.file);
         g.stars = d.price;
         g.convert_stars = Math.max(1, d.price * 8 / 10);
+        if (d.upgrade > 0) {
+            g.can_upgrade = true;
+            g.upgrade_stars = d.upgrade;
+        }
         if (d.supply > 0) {
             g.limited = true;
             g.availability_total = d.supply;
@@ -1342,7 +1481,21 @@ public class ButterGramOffline {
             final TL_stars.TL_savedStarGift s = new TL_stars.TL_savedStarGift();
             s.date = m.date;
             s.saved_id = m.uid;
-            s.from_id = peer(BOT_ID);
+            s.flags |= 1 << 11;
+            s.msg_id = msgOf(m);
+            s.flags |= 8;
+            if (!m.hidden) {
+                s.from_id = peer(m.from == 0 ? BOT_ID : m.from);
+                s.flags |= 2;
+            } else {
+                s.name_hidden = true;
+                s.flags |= 1;
+            }
+            if (m.comment != null && !m.comment.isEmpty()) {
+                s.message = new TLRPC.TL_textWithEntities();
+                s.message.text = m.comment;
+                s.flags |= 4;
+            }
             if (m.unique) {
                 s.gift = uniqueOf(account, d, m);
                 s.pinned_to_top = m.pinned;
@@ -1350,10 +1503,249 @@ public class ButterGramOffline {
             } else {
                 s.gift = starGiftOf(account, d);
                 s.convert_stars = Math.max(1, d.price * 8 / 10);
+                s.flags |= 16;
+                if (d.upgrade > 0) {
+                    s.can_upgrade = true;
+                    s.upgrade_stars = d.upgrade;
+                    s.flags |= 1 << 6;
+                }
             }
             out.add(s);
         }
         return out;
+    }
+
+    // ---------------------------------------------------------------- avatars
+
+    private static long avaId(long uid) {
+        return prefs().getLong("ava_" + uid, 0);
+    }
+
+    private static File avaFile(long uid) {
+        return new File(dir(), "ava_" + uid + ".jpg");
+    }
+
+    private static TLRPC.UserProfilePhoto profilePhotoOf(long uid) {
+        final long pid = avaId(uid);
+        if (pid == 0 || !avaFile(uid).exists()) {
+            return null;
+        }
+        final TLRPC.TL_userProfilePhoto up = new TLRPC.TL_userProfilePhoto();
+        up.photo_id = pid;
+        up.dc_id = 2;
+        up.photo_small = new TLRPC.TL_fileLocationToBeDeprecated();
+        up.photo_small.volume_id = -pid;
+        up.photo_small.local_id = 'a';
+        up.photo_big = new TLRPC.TL_fileLocationToBeDeprecated();
+        up.photo_big.volume_id = -pid;
+        up.photo_big.local_id = 'c';
+        return up;
+    }
+
+    private static TLRPC.TL_photo avatarPhoto(long uid) {
+        final long pid = avaId(uid);
+        if (pid == 0 || !avaFile(uid).exists()) {
+            return null;
+        }
+        final android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        android.graphics.BitmapFactory.decodeFile(avaFile(uid).getAbsolutePath(), o);
+        final TLRPC.TL_photo p = new TLRPC.TL_photo();
+        p.id = pid;
+        p.access_hash = 1;
+        p.file_reference = new byte[0];
+        p.date = now();
+        p.dc_id = 2;
+        final TLRPC.TL_photoSize ps = new TLRPC.TL_photoSize();
+        ps.type = "x";
+        ps.w = Math.max(1, o.outWidth);
+        ps.h = Math.max(1, o.outHeight);
+        ps.size = (int) avaFile(uid).length();
+        ps.location = new TLRPC.TL_fileLocationToBeDeprecated();
+        ps.location.volume_id = -pid;
+        ps.location.local_id = 'c';
+        p.sizes.add(ps);
+        return p;
+    }
+
+    private static android.graphics.Bitmap scaled(android.graphics.Bitmap b, int max) {
+        final float k = Math.min(1f, max / (float) Math.max(b.getWidth(), b.getHeight()));
+        if (k >= 1f) return b;
+        return android.graphics.Bitmap.createScaledBitmap(b, Math.max(1, Math.round(b.getWidth() * k)), Math.max(1, Math.round(b.getHeight() * k)), true);
+    }
+
+    private static void writeJpeg(android.graphics.Bitmap b, File f) throws java.io.IOException {
+        try (FileOutputStream os = new FileOutputStream(f)) {
+            b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, os);
+        }
+    }
+
+    /** Stores an image as the avatar of the user and drops it into the client's file cache. */
+    private static boolean setAvatar(int account, long uid, File src) {
+        try {
+            final android.graphics.Bitmap full = android.graphics.BitmapFactory.decodeFile(src.getAbsolutePath());
+            if (full == null) {
+                log("avatar: cannot decode " + src.getName());
+                return false;
+            }
+            final long pid = 9100000000000L + (random.nextLong() & 0xffffffffL);
+            final File big = avaFile(uid);
+            writeJpeg(scaled(full, 800), big);
+            final File small = new File(dir(), "ava_" + uid + "_s.jpg");
+            writeJpeg(scaled(full, 160), small);
+            prefs().edit().putLong("ava_" + uid, pid).apply();
+            final TLRPC.TL_fileLocationToBeDeprecated lb = new TLRPC.TL_fileLocationToBeDeprecated();
+            lb.volume_id = -pid;
+            lb.local_id = 'c';
+            final TLRPC.TL_fileLocationToBeDeprecated ls = new TLRPC.TL_fileLocationToBeDeprecated();
+            ls.volume_id = -pid;
+            ls.local_id = 'a';
+            copyFile(big, FileLoader.getInstance(account).getPathToAttach(lb, true));
+            copyFile(big, FileLoader.getInstance(account).getPathToAttach(lb, false));
+            copyFile(small, FileLoader.getInstance(account).getPathToAttach(ls, true));
+            copyFile(small, FileLoader.getInstance(account).getPathToAttach(ls, false));
+            final TLRPC.TL_photoSize ps = new TLRPC.TL_photoSize();
+            ps.type = "x";
+            ps.location = lb;
+            copyFile(big, FileLoader.getInstance(account).getPathToAttach(ps, true));
+            log("avatar set for " + uid);
+            pushUser(account, uid);
+            return true;
+        } catch (Throwable t) {
+            log("avatar failed: " + t);
+            FileLog.e(t);
+            return false;
+        }
+    }
+
+    private static void clearAvatar(int account, long uid) {
+        prefs().edit().remove("ava_" + uid).apply();
+        avaFile(uid).delete();
+        pushUser(account, uid);
+    }
+
+    private static void pushUser(int account, long uid) {
+        final TLRPC.User u;
+        if (uid == selfId()) {
+            applySelf(account);
+            u = self(account);
+        } else {
+            u = userOf(uid);
+        }
+        if (u == null) return;
+        MessagesStorage.getInstance(account).putUsersAndChats(java.util.Collections.singletonList(u), null, true, true);
+        AndroidUtilities.runOnUIThread(() -> {
+            try {
+                MessagesController.getInstance(account).putUser(u, false);
+                NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_AVATAR | MessagesController.UPDATE_MASK_NAME);
+                NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.mainUserInfoChanged);
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+        });
+    }
+
+    private static long inputUserId(TLRPC.InputUser iu) {
+        if (iu instanceof TLRPC.TL_inputUserSelf) return selfId();
+        if (iu != null) return iu.user_id;
+        return selfId();
+    }
+
+    // ---------------------------------------------------------------- wallet
+
+    private static void setStars(int account, long v) {
+        prefs().edit().putLong("stars", Math.max(0, v)).apply();
+        walletRefresh(account);
+    }
+
+    private static void setGram(int account, long nano) {
+        prefs().edit().putLong("gram", Math.max(0, nano)).apply();
+        walletRefresh(account);
+    }
+
+    private static void walletRefresh(int account) {
+        AndroidUtilities.runOnUIThread(() -> {
+            try {
+                StarsController.getInstance(account).updateBalance(TL_stars.StarsAmount.ofStars(prefs().getLong("stars", 100000L)));
+                StarsController.getInstance(account).invalidateTransactions(true);
+                final TL_stars.TL_starsTonAmount t = new TL_stars.TL_starsTonAmount();
+                t.amount = prefs().getLong("gram", 5000000000L);
+                StarsController.getTonInstance(account).updateBalance(t);
+                StarsController.getTonInstance(account).invalidateTransactions(true);
+            } catch (Throwable e) {
+                FileLog.e(e);
+            }
+        });
+    }
+
+    private static void tx(int account, long amount, boolean ton, String title, String desc, long peerId) {
+        try {
+            final JSONArray arr = new JSONArray(prefs().getString("txs", "[]"));
+            final JSONObject o = new JSONObject();
+            o.put("id", Long.toHexString(random.nextLong() & 0xffffffffffffL));
+            o.put("date", now());
+            o.put("amount", amount);
+            o.put("ton", ton);
+            o.put("title", title == null ? "" : title);
+            o.put("desc", desc == null ? "" : desc);
+            o.put("peer", peerId);
+            final JSONArray out = new JSONArray();
+            out.put(o);
+            for (int i = 0; i < arr.length() && out.length() < 200; i++) {
+                out.put(arr.get(i));
+            }
+            prefs().edit().putString("txs", out.toString()).apply();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static TL_stars.TL_payments_starsStatus statusOf(int account, boolean ton, boolean history) {
+        final TL_stars.TL_payments_starsStatus r = new TL_stars.TL_payments_starsStatus();
+        if (ton) {
+            final TL_stars.TL_starsTonAmount t = new TL_stars.TL_starsTonAmount();
+            t.amount = prefs().getLong("gram", 5000000000L);
+            r.balance = t;
+        } else {
+            r.balance = TL_stars.StarsAmount.ofStars(prefs().getLong("stars", 100000L));
+        }
+        if (history) {
+            try {
+                final JSONArray arr = new JSONArray(prefs().getString("txs", "[]"));
+                for (int i = 0; i < arr.length(); i++) {
+                    final JSONObject o = arr.getJSONObject(i);
+                    if (o.optBoolean("ton", false) != ton) continue;
+                    final TL_stars.TL_starsTransaction t = new TL_stars.TL_starsTransaction();
+                    t.id = o.getString("id");
+                    t.date = o.getInt("date");
+                    final long a = o.getLong("amount");
+                    if (ton) {
+                        final TL_stars.TL_starsTonAmount ta = new TL_stars.TL_starsTonAmount();
+                        ta.amount = a;
+                        t.amount = ta;
+                    } else {
+                        t.amount = TL_stars.StarsAmount.ofStars(a);
+                    }
+                    t.title = o.optString("title", "");
+                    t.flags |= 1 << 0;
+                    final String desc = o.optString("desc", "");
+                    if (!desc.isEmpty()) {
+                        t.description = desc;
+                        t.flags |= 2;
+                    }
+                    final long pid = o.optLong("peer", 0);
+                    final TL_stars.TL_starsTransactionPeer tp = new TL_stars.TL_starsTransactionPeer();
+                    tp.peer = peer(pid == 0 ? BOT_ID : pid);
+                    t.peer = tp;
+                    r.history.add(t);
+                }
+            } catch (Exception e) {
+                FileLog.e(e);
+            }
+            r.flags |= 8;
+        }
+        addUsers(r.users, account);
+        return r;
     }
 
     private static void addMyGift(int account, Def d, boolean unique, boolean pinned) {
@@ -1361,7 +1753,47 @@ public class ButterGramOffline {
     }
 
     private static MyGift addMyGift(int account, Def d, boolean unique, boolean pinned, long from) {
+        return addMyGift(account, d, unique, pinned, from, "", false);
+    }
+
+    private static int msgOf(MyGift m) {
+        for (int i = records.size() - 1; i >= 0; i--) {
+            final Rec r = records.get(i);
+            if (r.mid == m.uid && (r.mkind.equals("sgift") || r.mkind.equals("ugift"))) {
+                return r.id;
+            }
+        }
+        return (int) (m.uid & 0x3fffffffL) + 1;
+    }
+
+    private static MyGift giftByMsg(int id) {
+        for (Rec r : records) {
+            if (r.id == id && (r.mkind.equals("sgift") || r.mkind.equals("ugift"))) {
+                final MyGift m = myGiftByUid(r.mid);
+                if (m != null) return m;
+            }
+        }
+        for (MyGift m : myGifts) {
+            if (msgOf(m) == id) return m;
+        }
+        return null;
+    }
+
+    private static MyGift giftByInput(TL_stars.InputSavedStarGift in) {
+        if (in instanceof TL_stars.TL_inputSavedStarGiftUser) {
+            return giftByMsg(((TL_stars.TL_inputSavedStarGiftUser) in).msg_id);
+        }
+        if (in instanceof TL_stars.TL_inputSavedStarGiftChat) {
+            return myGiftByUid(((TL_stars.TL_inputSavedStarGiftChat) in).saved_id);
+        }
+        return null;
+    }
+
+    private static MyGift addMyGift(int account, Def d, boolean unique, boolean pinned, long from, String comment, boolean hidden) {
         final MyGift m = new MyGift();
+        m.from = from == 0 ? selfId() : from;
+        m.comment = comment == null ? "" : comment;
+        m.hidden = hidden;
         m.uid = 6000000000000L + (random.nextLong() & 0xffffffffL);
         m.def = d.id;
         m.num = Math.max(1, d.sold);
@@ -1598,7 +2030,7 @@ public class ButterGramOffline {
                 break;
             case "/stars": {
                 try {
-                    prefs().edit().putLong("stars", Long.parseLong(arg.replaceAll("[^0-9]", ""))).apply();
+                    setStars(account, Long.parseLong(arg.replaceAll("[^0-9]", "")));
                     botSay(account, "Баланс: " + prefs().getLong("stars", 0) + " ⭐ (откройте раздел звёзд заново, чтобы он обновился)");
                 } catch (Exception e) {
                     botSay(account, "Использование: /stars 5000");
@@ -1975,8 +2407,11 @@ public class ButterGramOffline {
         p.put("scam", prefs().getBoolean("scam", false));
         p.put("fake", prefs().getBoolean("fake", false));
         p.put("stars", prefs().getLong("stars", 100000L));
+        p.put("gram", prefs().getLong("gram", 5000000000L));
+        p.put("ava", avaId(selfId()) != 0 ? avaId(selfId()) : 0);
         p.put("badge", prefs().getLong("badge", 0));
         o.put("profile", p);
+        o.put("txs", new JSONArray(prefs().getString("txs", "[]")));
         final JSONArray g = new JSONArray();
         for (Def d : defs) {
             final JSONObject j = new JSONObject();
@@ -1987,6 +2422,7 @@ public class ButterGramOffline {
             j.put("price", d.price);
             j.put("issuer", d.issuer);
             j.put("glyph", d.glyph);
+            j.put("upgrade", d.upgrade);
             j.put("file", !d.file.isEmpty());
             g.put(j);
         }
@@ -2000,6 +2436,9 @@ public class ButterGramOffline {
             j.put("glyph", d == null ? "🎁" : d.glyph);
             j.put("num", m.num);
             j.put("unique", m.unique);
+            j.put("comment", m.comment);
+            j.put("hidden", m.hidden);
+            j.put("upgradable", !m.unique && d != null && d.upgrade > 0);
             mine.put(j);
         }
         o.put("mine", mine);
@@ -2091,6 +2530,7 @@ public class ButterGramOffline {
                     if (d.title.isEmpty()) d.title = "Gift";
                     d.supply = Math.max(0, in.optInt("supply", d.supply));
                     d.price = Math.max(1, in.optLong("price", d.price));
+                    d.upgrade = Math.max(0, in.optLong("upgrade", d.upgrade));
                     final String gl = in.optString("glyph", d.glyph).trim();
                     if (!gl.isEmpty()) d.glyph = gl;
                     d.issuer = in.optString("issuer", d.issuer).trim().toLowerCase();
@@ -2120,7 +2560,7 @@ public class ButterGramOffline {
                     final int count = Math.max(1, Math.min(50, in.optInt("count", 1)));
                     for (int i = 0; i < count; i++) {
                         d.sold++;
-                        addMyGift(account, d, unique, unique);
+                        addMyGift(account, d, unique, unique, 0, in.optString("comment", ""), in.optBoolean("hidden", false));
                     }
                     saveDefs();
                     refreshShop(account);
@@ -2182,6 +2622,7 @@ public class ButterGramOffline {
                     if (in.has("scam")) ed.putBoolean("scam", in.getBoolean("scam"));
                     if (in.has("fake")) ed.putBoolean("fake", in.getBoolean("fake"));
                     if (in.has("stars")) ed.putLong("stars", Math.max(0, in.getLong("stars")));
+                    if (in.has("gram")) ed.putLong("gram", Math.max(0, in.getLong("gram")));
                     ed.apply();
                     applySelf(account);
                     return "{\"ok\":true}";
@@ -2224,6 +2665,60 @@ public class ButterGramOffline {
                         if ("bot".equals(in.optString("to", "sys"))) botSay(account, text);
                         else sysSay(account, text);
                     }
+                    return "{\"ok\":true}";
+                }
+                case "/api/avatar": {
+                    final String tgt = in.optString("target", "self");
+                    final long uid = tgt.equals("self") ? selfId() : Long.parseLong(tgt);
+                    if (uid != selfId() && personById(uid) == null) return "{\"ok\":false,\"error\":\"no such person\"}";
+                    if (in.optBoolean("clear", false)) {
+                        clearAvatar(account, uid);
+                        return "{\"ok\":true}";
+                    }
+                    final String b64 = in.optString("data", "");
+                    final int comma = b64.indexOf(',');
+                    final byte[] raw = android.util.Base64.decode(comma >= 0 ? b64.substring(comma + 1) : b64, android.util.Base64.DEFAULT);
+                    final File tmp = new File(dir(), "ava_upload.bin");
+                    try (FileOutputStream os = new FileOutputStream(tmp)) {
+                        os.write(raw);
+                    }
+                    return setAvatar(account, uid, tmp) ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"bad image\"}";
+                }
+                case "/api/wallet": {
+                    final JSONObject o = new JSONObject();
+                    o.put("stars", prefs().getLong("stars", 100000L));
+                    o.put("gram", prefs().getLong("gram", 5000000000L));
+                    o.put("txs", new JSONArray(prefs().getString("txs", "[]")));
+                    return o.toString();
+                }
+                case "/api/wallet/set": {
+                    final boolean ton = in.optString("cur", "stars").equals("gram");
+                    final long old = prefs().getLong(ton ? "gram" : "stars", ton ? 5000000000L : 100000L);
+                    final long nv = ton ? Math.max(0, Math.round(in.optDouble("value", 0) * 1e9)) : Math.max(0, in.optLong("value", 0));
+                    if (ton) setGram(account, nv); else setStars(account, nv);
+                    if (nv != old) tx(account, nv - old, ton, nv > old ? "Пополнение" : "Списание", in.optString("note", "Ручное изменение"), 0);
+                    return "{\"ok\":true}";
+                }
+                case "/api/tx/add": {
+                    final boolean ton = in.optString("cur", "stars").equals("gram");
+                    final long amt = ton ? Math.round(in.optDouble("amount", 0) * 1e9) : in.optLong("amount", 0);
+                    final long cur = prefs().getLong(ton ? "gram" : "stars", ton ? 5000000000L : 100000L);
+                    final long nv = Math.max(0, cur + amt);
+                    if (ton) setGram(account, nv); else setStars(account, nv);
+                    tx(account, nv - cur, ton, in.optString("title", amt >= 0 ? "Поступление" : "Трата"), in.optString("note", ""), 0);
+                    return "{\"ok\":true}";
+                }
+                case "/api/tx/clear":
+                    prefs().edit().putString("txs", "[]").apply();
+                    walletRefresh(account);
+                    return "{\"ok\":true}";
+                case "/api/mine/upgrade": {
+                    final MyGift m = myGiftByUid(in.getLong("uid"));
+                    if (m == null || m.unique) return "{\"ok\":false,\"error\":\"нельзя улучшить\"}";
+                    m.unique = true;
+                    m.pinned = true;
+                    saveMyGifts();
+                    refreshGifts(account);
                     return "{\"ok\":true}";
                 }
                 case "/api/logs/clear":
@@ -2336,6 +2831,7 @@ public class ButterGramOffline {
         u.verified = p.verified;
         u.premium = p.premium;
         u.contact = true;
+        u.photo = profilePhotoOf(p.id);
         u.status = new TLRPC.TL_userStatusRecently();
         fixFlags(u);
         return u;
@@ -2516,6 +3012,15 @@ public class ButterGramOffline {
             mg.date = r.date;
         }
         final long fromId = r.out ? selfId() : r.peer;
+        final boolean hid = "h".equals(r.mpath);
+        final boolean upgradedOld = !uniq && mg.unique;
+        final TLRPC.TL_textWithEntities cm;
+        if (r.mmime != null && !r.mmime.isEmpty()) {
+            cm = new TLRPC.TL_textWithEntities();
+            cm.text = r.mmime;
+        } else {
+            cm = null;
+        }
         final TLRPC.TL_messageService m = new TLRPC.TL_messageService();
         m.id = r.id;
         m.date = r.date;
@@ -2539,7 +3044,22 @@ public class ButterGramOffline {
             a.saved = true;
             a.from_id = peer(fromId);
             a.convert_stars = Math.max(1, d.price * 8 / 10);
-            a.flags = (1 << 4) | (1 << 11);
+            a.flags = (1 << 4);
+            if (!hid) {
+                a.flags |= (1 << 11);
+            } else {
+                a.name_hidden = true;
+            }
+            if (cm != null) {
+                a.message = cm;
+                a.flags |= (1 << 1);
+            }
+            a.upgraded = upgradedOld;
+            if (d.upgrade > 0 && !upgradedOld) {
+                a.can_upgrade = true;
+                a.upgrade_stars = d.upgrade;
+                a.flags |= (1 << 8);
+            }
             m.action = a;
         }
         return m;
@@ -2550,6 +3070,8 @@ public class ButterGramOffline {
         r.mkind = m.unique ? "ugift" : "sgift";
         r.mid = m.uid;
         r.mname = String.valueOf(d.id);
+        r.mmime = m.comment == null ? "" : m.comment;
+        r.mpath = m.hidden ? "h" : "";
         save();
         Utilities.stageQueue.postRunnable(() -> deliver(account, r, !out), 400);
     }
@@ -2619,6 +3141,7 @@ public class ButterGramOffline {
             j.put("bot", p.bot);
             j.put("verified", p.verified);
             j.put("premium", p.premium);
+            j.put("ava", avaId(p.id) != 0);
             a.put(j);
         }
         return a;
@@ -2667,7 +3190,7 @@ public class ButterGramOffline {
                 final boolean unique = in.optBoolean("unique", false);
                 d.sold++;
                 saveDefs();
-                addMyGift(account, d, unique, unique, p.id);
+                addMyGift(account, d, unique, unique, p.id, in.optString("comment", ""), in.optBoolean("hidden", false));
                 refreshShop(account);
                 return "{\"ok\":true}";
             }
