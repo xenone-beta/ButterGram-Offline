@@ -52,6 +52,7 @@ public class ButterGramOffline {
         int mw;
         int mh;
         long mid;
+        long from;
     }
 
     private static final java.util.concurrent.CopyOnWriteArrayList<Rec> records = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -188,6 +189,7 @@ public class ButterGramOffline {
             activeId = id;
             records.clear();
             myGifts.clear();
+            chats.clear();
             loaded = false;
             load();
         }
@@ -232,6 +234,7 @@ public class ButterGramOffline {
                 r.mw = o.optInt("mw", 0);
                 r.mh = o.optInt("mh", 0);
                 r.mid = o.optLong("mid", 0);
+                r.from = o.optLong("from", 0);
                 records.add(r);
             }
         } catch (Exception e) {
@@ -243,6 +246,7 @@ public class ButterGramOffline {
             loadPersons();
         }
         loadMyGifts();
+        loadChats();
     }
 
     private static synchronized void save() {
@@ -264,6 +268,7 @@ public class ButterGramOffline {
                 o.put("mw", r.mw);
                 o.put("mh", r.mh);
                 o.put("mid", r.mid);
+                o.put("from", r.from);
                 arr.put(o);
             }
             prefs().edit().putString("records", arr.toString()).apply();
@@ -454,15 +459,53 @@ public class ButterGramOffline {
                 FileLog.e(t);
             }
         }
+        if (r.mkind.equals("chcreate")) {
+            final Chat cc = chatById(-r.peer);
+            final TLRPC.TL_messageService ms = new TLRPC.TL_messageService();
+            ms.id = r.id;
+            ms.date = r.date;
+            ms.out = true;
+            ms.peer_id = peerOf(r.peer);
+            ms.dialog_id = r.peer;
+            ms.flags = 2;
+            if (cc != null && cc.broadcast) {
+                ms.post = true;
+                ms.flags |= 16384;
+            } else {
+                ms.from_id = peer(selfId());
+                ms.flags |= 256;
+            }
+            final TLRPC.TL_messageActionChannelCreate ac = new TLRPC.TL_messageActionChannelCreate();
+            ac.title = r.text;
+            ms.action = ac;
+            return ms;
+        }
         final TLRPC.TL_message m = new TLRPC.TL_message();
         m.id = r.id;
         m.date = r.date;
         m.message = r.text;
         m.out = r.out;
         m.unread = unread;
-        m.flags = 256 | (r.out ? 2 : 0);
-        m.from_id = peer(r.out ? selfId() : r.peer);
-        m.peer_id = peer(r.out ? r.peer : selfId());
+        m.flags = (r.out ? 2 : 0);
+        if (r.peer < 0) {
+            final Chat cc = chatById(-r.peer);
+            final boolean bc = cc != null && cc.broadcast;
+            m.peer_id = peerOf(r.peer);
+            if (bc) {
+                m.post = true;
+                m.flags |= 16384;
+            } else if (r.out) {
+                m.from_id = peer(selfId());
+                m.flags |= 256;
+            } else if (r.from != 0) {
+                m.from_id = peer(r.from);
+                m.flags |= 256;
+            }
+        } else {
+            m.flags |= 256;
+            m.from_id = peer(r.out ? selfId() : r.peer);
+            m.peer_id = peer(r.out ? r.peer : selfId());
+        }
         m.dialog_id = r.peer;
         try {
             if (r.mkind.equals("doc")) {
@@ -582,19 +625,28 @@ public class ButterGramOffline {
     private static TLRPC.TL_dialog dialog(long peerId) {
         load();
         final TLRPC.TL_dialog d = new TLRPC.TL_dialog();
-        d.peer = peer(peerId);
+        d.peer = peerOf(peerId);
         final Rec last = lastOf(peerId);
         d.top_message = last == null ? 0 : last.id;
         d.unread_count = 0;
         d.read_inbox_max_id = d.top_message;
         d.read_outbox_max_id = d.top_message;
         d.notify_settings = new TLRPC.TL_peerNotifySettings();
-        d.pts = 1;
+        final Chat dc = peerId < 0 ? chatById(-peerId) : null;
+        d.pts = dc == null ? 1 : dc.pts;
         return d;
     }
 
     private static void deliver(int account, Rec r, boolean unread) {
         enter(account);
+        if (r.peer < 0) {
+            final Chat c = chatById(-r.peer);
+            if (c == null) return;
+            final TLRPC.TL_updates cu = chatUpdates(c, r, account);
+            cu.updates.remove(0);
+            MessagesController.getInstance(account).processUpdates(cu, false);
+            return;
+        }
         final TL_update.TL_updateNewMessage un = new TL_update.TL_updateNewMessage();
         un.message = build(r, unread);
         un.pts = MessagesStorage.getInstance(account).getLastPtsValue() + 1;
@@ -679,6 +731,10 @@ public class ButterGramOffline {
         load();
         final String name = req.getClass().getSimpleName();
 
+        final TLObject chatRes = answerChat(account, req);
+        if (chatRes != null) {
+            return chatRes;
+        }
         if (req instanceof TLRPC.TL_auth_sendCode) {
             final String phone = ((TLRPC.TL_auth_sendCode) req).phone_number;
             final String digits = phone == null ? "" : phone.replaceAll("[^0-9]", "");
@@ -750,6 +806,14 @@ public class ButterGramOffline {
                         r.messages.add(build(last, false));
                     }
                 }
+                for (Chat cc : chats) {
+                    final Rec last = lastOf(-cc.id);
+                    r.dialogs.add(dialog(-cc.id));
+                    if (last != null) {
+                        r.messages.add(build(last, false));
+                    }
+                }
+                addChats(r.chats);
                 addUsers(r.users, account);
             }
             r.count = r.dialogs.size();
@@ -759,8 +823,8 @@ public class ButterGramOffline {
             final TLRPC.TL_messages_peerDialogs r = new TLRPC.TL_messages_peerDialogs();
             final TLRPC.TL_messages_getPeerDialogs gq = (TLRPC.TL_messages_getPeerDialogs) req;
             for (TLRPC.TL_inputDialogPeer ip : peerList(gq)) {
-                final long pid = ip.peer instanceof TLRPC.TL_inputPeerUser || ip.peer instanceof TLRPC.TL_inputPeerSelf ? toId(ip.peer) : 0;
-                if (pid != selfId() && userOf(pid) == null) {
+                final long pid = ip.peer instanceof TLRPC.TL_inputPeerUser || ip.peer instanceof TLRPC.TL_inputPeerSelf || ip.peer instanceof TLRPC.TL_inputPeerChannel ? toId(ip.peer) : 0;
+                if (pid < 0 ? chatById(-pid) == null : pid != selfId() && userOf(pid) == null) {
                     continue;
                 }
                 final Rec last = lastOf(pid);
@@ -769,6 +833,7 @@ public class ButterGramOffline {
                     r.messages.add(build(last, false));
                 }
             }
+            addChats(r.chats);
             addUsers(r.users, account);
             r.state = state();
             return r;
@@ -777,7 +842,7 @@ public class ButterGramOffline {
             final TLRPC.TL_messages_getHistory q = (TLRPC.TL_messages_getHistory) req;
             final TLRPC.TL_messages_messages r = new TLRPC.TL_messages_messages();
             final int limit = q.limit <= 0 ? 20 : q.limit;
-            final long hp = q.peer instanceof TLRPC.TL_inputPeerUser || q.peer instanceof TLRPC.TL_inputPeerSelf ? toId(q.peer) : 0;
+            final long hp = q.peer instanceof TLRPC.TL_inputPeerUser || q.peer instanceof TLRPC.TL_inputPeerSelf || q.peer instanceof TLRPC.TL_inputPeerChannel ? toId(q.peer) : 0;
             int total = 0;
             for (int i = records.size() - 1; i >= 0; i--) {
                 final Rec rec = records.get(i);
@@ -791,7 +856,18 @@ public class ButterGramOffline {
                 r.messages.add(build(rec, false));
             }
             addUsers(r.users, account);
+            addChats(r.chats);
             r.count = total;
+            if (hp < 0) {
+                final TLRPC.TL_messages_channelMessages cm = new TLRPC.TL_messages_channelMessages();
+                cm.messages.addAll(r.messages);
+                cm.users.addAll(r.users);
+                cm.chats.addAll(r.chats);
+                cm.count = total;
+                final Chat hc = chatById(-hp);
+                cm.pts = hc == null ? 1 : hc.pts;
+                return cm;
+            }
             return r;
         }
         if (req instanceof TLRPC.TL_upload_saveFilePart) {
@@ -808,6 +884,9 @@ public class ButterGramOffline {
             final TLRPC.TL_messages_sendMedia q = (TLRPC.TL_messages_sendMedia) req;
             final long to = toId(q.peer);
             final Rec mine = mediaRec(to, q.media, q.message);
+            if (to < 0) {
+                return chanSent(account, mine, q.random_id);
+            }
             final TLRPC.TL_updates upd = new TLRPC.TL_updates();
             final TL_update.TL_updateMessageID uid = new TL_update.TL_updateMessageID();
             uid.id = mine.id;
@@ -850,6 +929,9 @@ public class ButterGramOffline {
             final TLRPC.TL_messages_sendMessage q = (TLRPC.TL_messages_sendMessage) req;
             final long to = toId(q.peer);
             final Rec mine = add(to, true, q.message == null ? "" : q.message);
+            if (to < 0) {
+                return chanSent(account, mine, q.random_id);
+            }
             final TLRPC.TL_updateShortSentMessage r = new TLRPC.TL_updateShortSentMessage();
             r.out = true;
             r.flags = 2;
@@ -956,6 +1038,14 @@ public class ButterGramOffline {
         }
         if (req instanceof TLRPC.TL_contacts_resolveUsername) {
             final String un = ((TLRPC.TL_contacts_resolveUsername) req).username;
+            final Chat uc = chatByUsername(un);
+            if (uc != null) {
+                final TLRPC.TL_contacts_resolvedPeer cr = new TLRPC.TL_contacts_resolvedPeer();
+                cr.peer = peerOf(-uc.id);
+                cr.chats.add(channelOf(uc));
+                addUsers(cr.users, account);
+                return cr;
+            }
             final TLRPC.User target = findByUsername(un);
             if (target == null) {
                 throw new IllegalStateException("ERR:USERNAME_NOT_OCCUPIED");
@@ -968,6 +1058,12 @@ public class ButterGramOffline {
         if (req instanceof TLRPC.TL_contacts_search) {
             final String q = ((TLRPC.TL_contacts_search) req).q == null ? "" : ((TLRPC.TL_contacts_search) req).q.toLowerCase().replace("@", "");
             final TLRPC.TL_contacts_found r = new TLRPC.TL_contacts_found();
+            for (Chat cc : chats) {
+                if (!q.isEmpty() && (cc.title + " " + cc.username).toLowerCase().contains(q)) {
+                    r.my_results.add(peerOf(-cc.id));
+                    r.chats.add(channelOf(cc));
+                }
+            }
             final ArrayList<Long> ids = new ArrayList<>();
             ids.add(BOT_ID);
             ids.add(FATHER_ID);
@@ -1779,6 +1875,437 @@ public class ButterGramOffline {
         return out;
     }
 
+    // ---------------------------------------------------------------- channels and groups
+
+    private static final class Chat {
+        long id;
+        String title = "";
+        String about = "";
+        String username = "";
+        boolean broadcast;
+        int date;
+        int pts = 1;
+        final ArrayList<Long> members = new ArrayList<>();
+    }
+
+    private static final java.util.concurrent.CopyOnWriteArrayList<Chat> chats = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    private static void loadChats() {
+        try {
+            chats.clear();
+            final JSONArray arr = new JSONArray(prefs().getString("chats", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                final JSONObject o = arr.getJSONObject(i);
+                final Chat c = new Chat();
+                c.id = o.getLong("id");
+                c.title = o.optString("title", "");
+                c.about = o.optString("about", "");
+                c.username = o.optString("username", "");
+                c.broadcast = o.optBoolean("broadcast", false);
+                c.date = o.optInt("date", now());
+                c.pts = o.optInt("pts", 1);
+                final JSONArray ma = o.optJSONArray("members");
+                if (ma != null) {
+                    for (int k = 0; k < ma.length(); k++) c.members.add(ma.getLong(k));
+                }
+                chats.add(c);
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static void saveChats() {
+        try {
+            final JSONArray arr = new JSONArray();
+            for (Chat c : chats) {
+                final JSONObject o = new JSONObject();
+                o.put("id", c.id);
+                o.put("title", c.title);
+                o.put("about", c.about);
+                o.put("username", c.username);
+                o.put("broadcast", c.broadcast);
+                o.put("date", c.date);
+                o.put("pts", c.pts);
+                final JSONArray ma = new JSONArray();
+                for (long m : c.members) ma.put(m);
+                o.put("members", ma);
+                arr.put(o);
+            }
+            prefs().edit().putString("chats", arr.toString()).apply();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static Chat chatById(long id) {
+        for (Chat c : chats) {
+            if (c.id == id) return c;
+        }
+        return null;
+    }
+
+    private static Chat chatByUsername(String un) {
+        if (un == null || un.isEmpty()) return null;
+        final String u = un.replace("@", "");
+        for (Chat c : chats) {
+            if (!c.username.isEmpty() && c.username.equalsIgnoreCase(u)) return c;
+        }
+        return null;
+    }
+
+    private static TLRPC.Peer peerOf(long id) {
+        if (id < 0) {
+            final TLRPC.TL_peerChannel p = new TLRPC.TL_peerChannel();
+            p.channel_id = -id;
+            return p;
+        }
+        return peer(id);
+    }
+
+    private static long channelIdOf(TLRPC.InputChannel ic) {
+        return ic instanceof TLRPC.TL_inputChannel ? ic.channel_id : 0;
+    }
+
+    private static TLRPC.ChatPhoto chatPhotoOf(long key) {
+        final long pid = avaId(key);
+        if (pid == 0 || !avaFile(key).exists()) {
+            return new TLRPC.TL_chatPhotoEmpty();
+        }
+        final TLRPC.TL_chatPhoto cp = new TLRPC.TL_chatPhoto();
+        cp.photo_id = pid;
+        cp.dc_id = 2;
+        cp.photo_small = new TLRPC.TL_fileLocationToBeDeprecated();
+        cp.photo_small.volume_id = -pid;
+        cp.photo_small.local_id = 'a';
+        cp.photo_big = new TLRPC.TL_fileLocationToBeDeprecated();
+        cp.photo_big.volume_id = -pid;
+        cp.photo_big.local_id = 'c';
+        return cp;
+    }
+
+    private static TLRPC.TL_chatAdminRights fullRights() {
+        final TLRPC.TL_chatAdminRights r = new TLRPC.TL_chatAdminRights();
+        r.change_info = true;
+        r.post_messages = true;
+        r.edit_messages = true;
+        r.delete_messages = true;
+        r.ban_users = true;
+        r.invite_users = true;
+        r.pin_messages = true;
+        r.add_admins = true;
+        return r;
+    }
+
+    private static TLRPC.TL_channel channelOf(Chat c) {
+        final TLRPC.TL_channel ch = new TLRPC.TL_channel();
+        ch.id = c.id;
+        ch.access_hash = 1;
+        ch.flags |= 1 << 13;
+        ch.title = c.title;
+        ch.date = c.date;
+        ch.creator = true;
+        ch.broadcast = c.broadcast;
+        ch.megagroup = !c.broadcast;
+        ch.photo = chatPhotoOf(-c.id);
+        ch.participants_count = 1 + c.members.size();
+        ch.flags |= 1 << 17;
+        ch.admin_rights = fullRights();
+        ch.flags |= 1 << 14;
+        if (!c.username.isEmpty()) {
+            ch.username = c.username;
+            ch.flags |= 1 << 6;
+        }
+        return ch;
+    }
+
+    private static void addChats(ArrayList<TLRPC.Chat> to) {
+        for (Chat c : chats) {
+            to.add(channelOf(c));
+        }
+    }
+
+    private static Rec lastMessageOf(long peerId) {
+        return lastOf(peerId);
+    }
+
+    private static long newChatId() {
+        final long n = world().getLong("chat_counter", 0) + 1;
+        world().edit().putLong("chat_counter", n).apply();
+        return 3000000000L + n;
+    }
+
+    private static Chat createChat(String title, String about, boolean broadcast, ArrayList<Long> members) {
+        final Chat c = new Chat();
+        c.id = newChatId();
+        c.title = title == null || title.trim().isEmpty() ? (broadcast ? "Канал" : "Группа") : title.trim();
+        c.about = about == null ? "" : about;
+        c.broadcast = broadcast;
+        c.date = now();
+        if (members != null) c.members.addAll(members);
+        chats.add(c);
+        saveChats();
+        return c;
+    }
+
+    private static Rec createRec(Chat c) {
+        final Rec r = add(-c.id, true, c.title);
+        r.mkind = "chcreate";
+        save();
+        return r;
+    }
+
+    private static TLRPC.TL_updates chatUpdates(Chat c, Rec r, int account) {
+        final TLRPC.TL_updates upd = new TLRPC.TL_updates();
+        final TL_update.TL_updateChannel uc = new TL_update.TL_updateChannel();
+        uc.channel_id = c.id;
+        upd.updates.add(uc);
+        if (r != null) {
+            final TL_update.TL_updateNewChannelMessage un = new TL_update.TL_updateNewChannelMessage();
+            un.message = build(r, false);
+            un.pts = ++c.pts;
+            un.pts_count = 1;
+            saveChats();
+            upd.updates.add(un);
+        }
+        upd.chats.add(channelOf(c));
+        addUsers(upd.users, account);
+        upd.date = now();
+        upd.seq = 0;
+        return upd;
+    }
+
+    private static void pushChat(int account, Chat c) {
+        final TLRPC.TL_updates upd = chatUpdates(c, null, account);
+        Utilities.stageQueue.postRunnable(() -> MessagesController.getInstance(account).processUpdates(upd, false));
+    }
+
+    private static TLObject chanSent(int account, Rec mine, long randomId) {
+        final Chat c = chatById(-mine.peer);
+        final TLRPC.TL_updates upd = new TLRPC.TL_updates();
+        final TL_update.TL_updateMessageID uid = new TL_update.TL_updateMessageID();
+        uid.id = mine.id;
+        uid.random_id = randomId;
+        upd.updates.add(uid);
+        final TL_update.TL_updateNewChannelMessage un = new TL_update.TL_updateNewChannelMessage();
+        un.message = build(mine, false);
+        un.pts = c == null ? 1 : ++c.pts;
+        un.pts_count = 1;
+        if (c != null) {
+            saveChats();
+            upd.chats.add(channelOf(c));
+        }
+        upd.updates.add(un);
+        addUsers(upd.users, account);
+        upd.date = now();
+        upd.seq = 0;
+        return upd;
+    }
+
+    private static TLObject chatFull(int account, Chat c) {
+        final TLRPC.TL_messages_chatFull r = new TLRPC.TL_messages_chatFull();
+        final TLRPC.TL_channelFull f = new TLRPC.TL_channelFull();
+        f.id = c.id;
+        f.about = c.about == null ? "" : c.about;
+        f.participants_count = 1 + c.members.size();
+        f.admins_count = 1;
+        f.flags |= 1 | 2;
+        f.can_view_participants = true;
+        f.can_set_username = true;
+        f.can_delete_channel = true;
+        final Rec last = lastOf(-c.id);
+        f.read_inbox_max_id = last == null ? 0 : last.id;
+        f.read_outbox_max_id = f.read_inbox_max_id;
+        final TLRPC.Photo ph = avatarPhoto(-c.id);
+        f.chat_photo = ph != null ? ph : new TLRPC.TL_photoEmpty();
+        f.notify_settings = new TLRPC.TL_peerNotifySettings();
+        f.pts = c.pts;
+        r.full_chat = f;
+        r.chats.add(channelOf(c));
+        addUsers(r.users, account);
+        return r;
+    }
+
+    private static TLObject participants(int account, Chat c) {
+        final TLRPC.TL_channels_channelParticipants r = new TLRPC.TL_channels_channelParticipants();
+        final TLRPC.TL_channelParticipantCreator cr = new TLRPC.TL_channelParticipantCreator();
+        cr.user_id = selfId();
+        cr.admin_rights = fullRights();
+        r.participants.add(cr);
+        for (long m : c.members) {
+            final TLRPC.TL_channelParticipant p = new TLRPC.TL_channelParticipant();
+            p.user_id = m;
+            p.date = c.date;
+            r.participants.add(p);
+        }
+        r.count = r.participants.size();
+        r.chats.add(channelOf(c));
+        addUsers(r.users, account);
+        return r;
+    }
+
+    private static boolean chatHandlers = true;
+
+    private static TLObject answerChat(int account, TLObject req) {
+        if (req instanceof TLRPC.TL_channels_createChannel) {
+            final TLRPC.TL_channels_createChannel q = (TLRPC.TL_channels_createChannel) req;
+            final Chat c = createChat(q.title, q.about, q.broadcast, null);
+            return chatUpdates(c, createRec(c), account);
+        }
+        if (req instanceof TLRPC.TL_messages_createChat) {
+            final TLRPC.TL_messages_createChat q = (TLRPC.TL_messages_createChat) req;
+            final ArrayList<Long> mem = new ArrayList<>();
+            for (TLRPC.InputUser iu : q.users) {
+                if (iu instanceof TLRPC.TL_inputUser && iu.user_id != selfId()) mem.add(iu.user_id);
+            }
+            final Chat c = createChat(q.title, "", false, mem);
+            final TLRPC.TL_messages_invitedUsers r = new TLRPC.TL_messages_invitedUsers();
+            r.updates = chatUpdates(c, createRec(c), account);
+            return r;
+        }
+        if (req instanceof TLRPC.TL_channels_getFullChannel) {
+            final Chat c = chatById(channelIdOf(((TLRPC.TL_channels_getFullChannel) req).channel));
+            if (c == null) throw new IllegalStateException("ERR:CHANNEL_INVALID");
+            return chatFull(account, c);
+        }
+        if (req instanceof TLRPC.TL_channels_getChannels) {
+            final TLRPC.TL_messages_chats r = new TLRPC.TL_messages_chats();
+            for (TLRPC.InputChannel ic : ((TLRPC.TL_channels_getChannels) req).id) {
+                final Chat c = chatById(channelIdOf(ic));
+                if (c != null) r.chats.add(channelOf(c));
+            }
+            return r;
+        }
+        if (req instanceof TLRPC.TL_channels_getParticipants) {
+            final Chat c = chatById(channelIdOf(((TLRPC.TL_channels_getParticipants) req).channel));
+            if (c == null) throw new IllegalStateException("ERR:CHANNEL_INVALID");
+            return participants(account, c);
+        }
+        if (req instanceof TLRPC.TL_channels_getParticipant) {
+            final TLRPC.TL_channels_getParticipant q = (TLRPC.TL_channels_getParticipant) req;
+            final Chat c = chatById(channelIdOf(q.channel));
+            if (c == null) throw new IllegalStateException("ERR:CHANNEL_INVALID");
+            final TLRPC.TL_channels_channelParticipant r = new TLRPC.TL_channels_channelParticipant();
+            final long uid = toId(q.participant);
+            if (uid == selfId()) {
+                final TLRPC.TL_channelParticipantCreator cr = new TLRPC.TL_channelParticipantCreator();
+                cr.user_id = selfId();
+                cr.admin_rights = fullRights();
+                r.participant = cr;
+            } else {
+                final TLRPC.TL_channelParticipant p = new TLRPC.TL_channelParticipant();
+                p.user_id = uid;
+                p.date = c.date;
+                r.participant = p;
+            }
+            r.chats.add(channelOf(c));
+            addUsers(r.users, account);
+            return r;
+        }
+        if (req instanceof TLRPC.TL_channels_editTitle) {
+            final TLRPC.TL_channels_editTitle q = (TLRPC.TL_channels_editTitle) req;
+            final Chat c = chatById(channelIdOf(q.channel));
+            if (c == null) throw new IllegalStateException("ERR:CHANNEL_INVALID");
+            c.title = q.title;
+            saveChats();
+            return chatUpdates(c, null, account);
+        }
+        if (req instanceof TLRPC.TL_messages_editChatAbout) {
+            final TLRPC.TL_messages_editChatAbout q = (TLRPC.TL_messages_editChatAbout) req;
+            final Chat c = chatById(q.peer instanceof TLRPC.TL_inputPeerChannel ? q.peer.channel_id : 0);
+            if (c != null) {
+                c.about = q.about == null ? "" : q.about;
+                saveChats();
+            }
+            return new TLRPC.TL_boolTrue();
+        }
+        if (req instanceof TLRPC.TL_channels_updateUsername) {
+            final TLRPC.TL_channels_updateUsername q = (TLRPC.TL_channels_updateUsername) req;
+            final Chat c = chatById(channelIdOf(q.channel));
+            if (c != null) {
+                c.username = q.username == null ? "" : q.username;
+                saveChats();
+                pushChat(account, c);
+            }
+            return new TLRPC.TL_boolTrue();
+        }
+        if (req instanceof TLRPC.TL_channels_editPhoto) {
+            final TLRPC.TL_channels_editPhoto q = (TLRPC.TL_channels_editPhoto) req;
+            final Chat c = chatById(channelIdOf(q.channel));
+            if (c == null) throw new IllegalStateException("ERR:CHANNEL_INVALID");
+            if (q.photo instanceof TLRPC.TL_inputChatUploadedPhoto && ((TLRPC.TL_inputChatUploadedPhoto) q.photo).file != null) {
+                final TLRPC.InputFile f = ((TLRPC.TL_inputChatUploadedPhoto) q.photo).file;
+                final File got = assemble(f.id, Math.max(1, f.parts), "chat.jpg");
+                if (got != null && got.exists()) {
+                    setAvatar(account, -c.id, got);
+                }
+            } else {
+                clearAvatar(account, -c.id);
+            }
+            return chatUpdates(c, null, account);
+        }
+        if (req instanceof TLRPC.TL_channels_inviteToChannel) {
+            final TLRPC.TL_channels_inviteToChannel q = (TLRPC.TL_channels_inviteToChannel) req;
+            final Chat c = chatById(channelIdOf(q.channel));
+            if (c == null) throw new IllegalStateException("ERR:CHANNEL_INVALID");
+            for (TLRPC.InputUser iu : q.users) {
+                if (iu instanceof TLRPC.TL_inputUser && iu.user_id != selfId() && !c.members.contains(iu.user_id)) c.members.add(iu.user_id);
+            }
+            saveChats();
+            final TLRPC.TL_messages_invitedUsers r = new TLRPC.TL_messages_invitedUsers();
+            r.updates = chatUpdates(c, null, account);
+            return r;
+        }
+        if (req instanceof TLRPC.TL_channels_joinChannel) {
+            final Chat c = chatById(channelIdOf(((TLRPC.TL_channels_joinChannel) req).channel));
+            if (c == null) throw new IllegalStateException("ERR:CHANNEL_INVALID");
+            return chatUpdates(c, null, account);
+        }
+        if (req instanceof TLRPC.TL_channels_leaveChannel || req instanceof TLRPC.TL_channels_deleteChannel) {
+            final long cid = channelIdOf(req instanceof TLRPC.TL_channels_leaveChannel ? ((TLRPC.TL_channels_leaveChannel) req).channel : ((TLRPC.TL_channels_deleteChannel) req).channel);
+            final Chat c = chatById(cid);
+            if (c != null) {
+                chats.remove(c);
+                saveChats();
+                records.removeIf(x -> x.peer == -cid);
+                save();
+            }
+            final TLRPC.TL_updates upd = new TLRPC.TL_updates();
+            upd.date = now();
+            return upd;
+        }
+        if (req instanceof TLRPC.TL_updates_getChannelDifference) {
+            final Chat c = chatById(channelIdOf(((TLRPC.TL_updates_getChannelDifference) req).channel));
+            final TLRPC.TL_updates_channelDifferenceEmpty r = new TLRPC.TL_updates_channelDifferenceEmpty();
+            r.isFinal = true;
+            r.pts = c == null ? 1 : c.pts;
+            r.flags |= 1;
+            return r;
+        }
+        if (req instanceof TLRPC.TL_channels_readHistory) {
+            return new TLRPC.TL_boolTrue();
+        }
+        if (req instanceof TLRPC.TL_channels_getMessages) {
+            final TLRPC.TL_channels_getMessages q = (TLRPC.TL_channels_getMessages) req;
+            final long cid = channelIdOf(q.channel);
+            final TLRPC.TL_messages_channelMessages r = new TLRPC.TL_messages_channelMessages();
+            for (int mid : q.id) {
+                for (Rec x : records) {
+                    if (x.peer == -cid && x.id == mid) r.messages.add(build(x, false));
+                }
+            }
+            final Chat c = chatById(cid);
+            if (c != null) {
+                r.chats.add(channelOf(c));
+                r.pts = c.pts;
+            }
+            r.count = r.messages.size();
+            addUsers(r.users, account);
+            return r;
+        }
+        return null;
+    }
+
     // ---------------------------------------------------------------- avatars
 
     private static SharedPreferences avaPrefs(long uid) {
@@ -1893,6 +2420,11 @@ public class ButterGramOffline {
     }
 
     private static void pushUser(int account, long uid) {
+        if (uid < 0) {
+            final Chat c = chatById(-uid);
+            if (c != null) pushChat(account, c);
+            return;
+        }
         final TLRPC.User u;
         if (uid == selfId()) {
             applySelf(account);
@@ -2768,6 +3300,21 @@ public class ButterGramOffline {
             accs.put(j);
         }
         o.put("accounts", accs);
+        final JSONArray cj = new JSONArray();
+        for (Chat c : chats) {
+            final JSONObject j = new JSONObject();
+            j.put("id", c.id);
+            j.put("title", c.title);
+            j.put("about", c.about);
+            j.put("username", c.username);
+            j.put("broadcast", c.broadcast);
+            j.put("ava", avaId(-c.id) != 0);
+            final JSONArray ma = new JSONArray();
+            for (long m : c.members) ma.put(m);
+            j.put("members", ma);
+            cj.put(j);
+        }
+        o.put("chats", cj);
         final JSONArray lg = new JSONArray();
         synchronized (ButterGramOffline.class) {
             for (String s : LOGS) {
@@ -2999,8 +3546,8 @@ public class ButterGramOffline {
                 }
                 case "/api/avatar": {
                     final String tgt = in.optString("target", "self");
-                    final long uid = tgt.equals("self") ? selfId() : Long.parseLong(tgt);
-                    if (uid != selfId() && personById(uid) == null) return "{\"ok\":false,\"error\":\"no such person\"}";
+                    final long uid = tgt.equals("self") ? selfId() : tgt.startsWith("c") ? -Long.parseLong(tgt.substring(1)) : Long.parseLong(tgt);
+                    if (uid < 0 ? chatById(-uid) == null : uid != selfId() && personById(uid) == null) return "{\"ok\":false,\"error\":\"no such person\"}";
                     if (in.optBoolean("clear", false)) {
                         clearAvatar(account, uid);
                         return "{\"ok\":true}";
@@ -3037,6 +3584,52 @@ public class ButterGramOffline {
                     d.attrs.removeIf(x -> x.id == aid);
                     saveDefs();
                     refreshGifts(account);
+                    return "{\"ok\":true}";
+                }
+                case "/api/chat/save": {
+                    final long cid = in.optLong("id", 0);
+                    Chat c = cid != 0 ? chatById(cid) : null;
+                    final ArrayList<Long> mem = new ArrayList<>();
+                    final JSONArray ma = in.optJSONArray("members");
+                    if (ma != null) {
+                        for (int i = 0; i < ma.length(); i++) mem.add(ma.getLong(i));
+                    }
+                    if (c == null) {
+                        c = createChat(in.optString("title", ""), in.optString("about", ""), in.optBoolean("broadcast", false), mem);
+                        c.username = in.optString("username", "").replace("@", "");
+                        saveChats();
+                        final Rec cr = createRec(c);
+                        deliver(account, cr, false);
+                        return "{\"ok\":true,\"id\":" + c.id + "}";
+                    }
+                    c.title = in.optString("title", c.title);
+                    c.about = in.optString("about", c.about);
+                    c.username = in.optString("username", c.username).replace("@", "");
+                    c.members.clear();
+                    c.members.addAll(mem);
+                    saveChats();
+                    pushChat(account, c);
+                    return "{\"ok\":true,\"id\":" + c.id + "}";
+                }
+                case "/api/chat/say": {
+                    final Chat c = chatById(in.getLong("id"));
+                    if (c == null) return "{\"ok\":false,\"error\":\"нет чата\"}";
+                    final Rec r = add(-c.id, false, in.getString("text"));
+                    r.from = in.optLong("person", 0);
+                    save();
+                    deliver(account, r, true);
+                    return "{\"ok\":true}";
+                }
+                case "/api/chat/delete": {
+                    final long cid = in.getLong("id");
+                    final Chat c = chatById(cid);
+                    if (c != null) {
+                        chats.remove(c);
+                        saveChats();
+                        records.removeIf(x -> x.peer == -cid);
+                        save();
+                        MessagesStorage.getInstance(account).deleteDialog(-cid, 0);
+                    }
                     return "{\"ok\":true}";
                 }
                 case "/api/wallet": {
@@ -3291,6 +3884,7 @@ public class ButterGramOffline {
     private static long toId(TLRPC.InputPeer p) {
         if (p instanceof TLRPC.TL_inputPeerSelf) return selfId();
         if (p instanceof TLRPC.TL_inputPeerUser) return p.user_id;
+        if (p instanceof TLRPC.TL_inputPeerChannel) return -p.channel_id;
         return BOT_ID;
     }
 

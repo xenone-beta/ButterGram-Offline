@@ -61,7 +61,7 @@ const K=new URLSearchParams(location.search).get('k')||sessionStorage.getItem('k
 try{sessionStorage.setItem('k',K)}catch(e){}
 try{const w=window.TelegramWebviewProxy;if(w){w.postEvent('web_app_ready','');w.postEvent('web_app_expand','');w.postEvent('web_app_set_header_color',JSON.stringify({color_key:'bg_color'}))}}catch(e){}
 let S=null,tab='gifts',stack=[],form={};
-const TABS=[['gifts','🎁','Подарки'],['people','👥','Люди'],['wallet','⭐','Кошелёк'],['profile','👤','Профиль'],['more','⚙️','Ещё']];
+const TABS=[['gifts','🎁','Подарки'],['people','👥','Люди'],['chats','💬','Чаты'],['wallet','⭐','Кошелёк'],['more','⚙️','Ещё']];
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const toast=t=>{const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(()=>e.style.display='none',1800)};
 async function api(p,b,raw,q){try{const r=await fetch(p+(q?'?'+q:''),{method:'POST',headers:{'X-K':K},body:raw||JSON.stringify(b||{})});const j=await r.json();if(j.ok===false)toast('Ошибка: '+(j.error||''));return j}catch(e){toast('Нет связи');return{ok:false}}}
@@ -119,6 +119,18 @@ badge(id){const b=id?S.badges.find(x=>x.id==id):{title:'',desc:'',glyph:'✅'};c
  bar(id?b.title:'Новый значок',['Значки',back],null);mainBtn('Сохранить',`saveBadge(${id})`);
  return `<div class="hero"><div class="av">${esc(b.glyph)}</div></div>`+grp()+fld('b_glyph','Эмодзи',b.glyph)+fld('b_title','Название',b.title)+area('b_desc','Описание в профиле',b.desc)+end()+
  (id?grp()+`<button class="act" onclick="pick(f=>upload('badge',${id},f))">Загрузить иконку .tgs / .png</button><button class="act" onclick="setBadge(${b.id==cur?0:id})">${b.id==cur?'Снять с профиля':'Показать в профиле'}</button><button class="act red" onclick="delBadge(${id})">Удалить</button>`+end():'')},
+chats(){bar('Чаты',0,['＋',()=>go('chat',0)]);
+ return `<div class="hero"><div class="av" style="background:linear-gradient(135deg,#7bc862,#6ec9cb)">💬</div><h2>Каналы и группы</h2><p>Создавайте чаты, добавляйте людей и пишите от их имени</p></div>`+
+ grp('Мои чаты')+(S.chats.map(c=>`<div class="cell" onclick="go('chat',${c.id})">${ava(c.title,c.id)}<div class="mid"><b>${esc(c.title)}<span class="tag">${c.broadcast?'канал':'группа'}</span></b><small>${c.username?'@'+esc(c.username)+' · ':''}${c.members.length+1} участн.</small></div><div class="chev">›</div></div>`).join('')||'<div class="empty">Чатов пока нет</div>')+end('Чаты можно создавать и прямо в Telegram: «Новая группа» / «Новый канал».')},
+chat(id){const c=id?S.chats.find(x=>x.id==id):{title:'',about:'',username:'',broadcast:false,members:[],ava:false};
+ bar(id?c.title:'Новый чат',['Чаты',back],null);mainBtn('Сохранить',`saveChat(${id})`);form={bc:c.broadcast,mem:c.members.slice()};
+ let h=grp()+fld('c_title','Название',c.title)+area('c_about','Описание',c.about)+fld('c_username','Username (без @)',c.username)+(id?'':tgl('Канал (вместо группы)',false,"form.bc=this.checked"))+end()+
+ grp('Участники')+(S.people.map(p=>tgl(esc(p.first+' '+p.last),c.members.includes(p.id),`togMem(${p.id},this.checked)`)).join('')||'<div class="empty">Сначала добавьте людей</div>')+end();
+ if(id){const ms=S.people.filter(p=>c.members.includes(p.id));
+  h+=grp('Аватарка')+`<button class="act" onclick="avaUpload('c${id}')">Загрузить аватарку${c.ava?' (заменить)':''}</button>`+(c.ava?`<button class="act red" onclick="avaClear('c${id}')">Убрать аватарку</button>`:'')+end()+
+  grp('Написать в чат')+(ms.length?`<label class="fld"><span>От имени</span><select id="c_who">${ms.map(p=>`<option value="${p.id}">${esc(p.first+' '+p.last)}</option>`).join('')}</select></label>`+area('c_say','Сообщение','')+`<button class="act" onclick="chatSay(${id})">Отправить</button>`:'<div class="empty">Добавьте участников и сохраните</div>')+end()+
+  grp()+`<button class="act red" onclick="delChat(${id})">Удалить чат</button>`+end()}
+ return h},
 wallet(){bar('Кошелёк',0,null);const p=S.profile,fm=n=>String(n).replace(/\B(?=(\d{3})+(?!\d))/g,' ');
  const row=t=>{const g=t.ton,a=g?t.amount/1e9:t.amount,pos=a>=0;return `<div class="cell nl"><div class="ic">${g?'💎':'⭐'}</div><div class="mid"><b>${esc(t.title||'Операция')}</b><small>${new Date(t.date*1000).toLocaleString('ru')}${t.desc?' · '+esc(t.desc):''}</small></div><div class="val" style="color:${pos?'#31b545':'#e53935'}">${pos?'+':'−'}${g?Math.abs(a).toFixed(2)+' GRAM':fm(Math.abs(a))+' ⭐'}</div></div>`};
  return `<div class="hero"><div class="av" style="background:linear-gradient(135deg,#f6a93b,#f2c94c)">⭐</div><h2>${fm(p.stars)} ⭐</h2><p>${(p.gram/1e9).toFixed(2)} GRAM</p></div>`+
@@ -126,13 +138,13 @@ wallet(){bar('Кошелёк',0,null);const p=S.profile,fm=n=>String(n).replace(
  grp('Добавить операцию')+fld('w_title','Название','','Например: Покупка')+fld('w_amount','Сумма (минус — трата)','','','number')+`<label class="fld"><span>Валюта</span><select id="w_cur"><option value="stars">⭐ Звёзды</option><option value="gram">GRAM</option></select></label><button class="act" onclick="addTx()">Провести</button>`+end()+
  grp('История')+(S.txs.map(row).join('')||'<div class="empty">Операций пока нет</div>')+end('Покупки и улучшения подарков появляются здесь и в разделе звёзд Telegram.')+
  (S.txs.length?grp()+`<button class="act red" onclick="api('/api/tx/clear').then(load)">Очистить историю</button>`+end():'')},
-profile(){const p=S.profile;bar('Профиль',0,null);mainBtn('Сохранить','saveProfile()',1);
+profile(){const p=S.profile;bar('Профиль',stack.length?['Ещё',back]:0,null);mainBtn('Сохранить','saveProfile()',1);
  return `<div class="hero"><div class="av">${esc((p.name||'?')[0])}</div><h2>${esc(p.name+' '+p.last)}</h2><p>${p.username?'@'+esc(p.username):'без username'}${p.phone?' · +'+esc(p.phone):''}</p></div>`+
  grp('Аватарка')+`<button class="act" onclick="avaUpload('self')">Загрузить аватарку${p.ava?' (заменить)':''}</button>`+(p.ava?`<button class="act red" onclick="avaClear('self')">Убрать аватарку</button>`:'')+end()+grp()+fld('p_name','Имя',p.name)+fld('p_last','Фамилия',p.last)+fld('p_username','Username',p.username)+fld('p_phone','Телефон',p.phone)+area('p_about','О себе',p.about)+end()+
  grp('Статусы')+tgl('Premium',p.premium,"api('/api/profile',{premium:this.checked}).then(load)")+tgl('Синяя галочка',p.verified,"api('/api/profile',{verified:this.checked}).then(load)")+tgl('Scam',p.scam,"api('/api/profile',{scam:this.checked}).then(load)")+tgl('Fake',p.fake,"api('/api/profile',{fake:this.checked}).then(load)")+end()},
 more(){bar('Ещё',0,null);
  const c=(ic,t,s,pg)=>`<div class="cell" onclick="go('${pg}')"><div class="ic">${ic}</div><div class="mid"><b>${t}</b><small>${s}</small></div><div class="chev">›</div></div>`;
- return grp('Разделы')+c('💎','Коллекционное','username и номера',"coll")+c('✅','Значки','верификации в профиле','badges')+c('🧾','Мои подарки',S.mine.length+' шт.','mine')+c('💬','Сообщения','от Telegram и Gift Studio','msg')+c('🪵','Журнал','ошибки и события','log')+end()},
+ return grp('Разделы')+c('👤','Профиль','имя, аватарка, статусы','profile')+c('💎','Коллекционное','username и номера',"coll")+c('✅','Значки','верификации в профиле','badges')+c('🧾','Мои подарки',S.mine.length+' шт.','mine')+c('💬','Сообщения','от Telegram и Gift Studio','msg')+c('🪵','Журнал','ошибки и события','log')+end()},
 coll(){bar('Коллекционное',['Ещё',back],null);
  return grp('Коллекционные username')+(S.coll.usernames.map(u=>`<div class="cell nl"><div class="mid"><b>@${esc(u)}</b></div><button class="act red" style="width:auto;padding:4px 8px" onclick="collDel('username','${esc(u)}')">Убрать</button></div>`).join('')||'<div class="empty" style="padding:14px">Нет</div>')+fld('c_user','Новый username','','username')+`<button class="act" onclick="collAdd('username',val('c_user'))">Добавить</button>`+end()+
  grp('Коллекционный номер')+`<div class="cell nl"><div class="mid"><b>${S.coll.phone?'+'+esc(S.coll.phone):'Нет'}</b></div></div>`+fld('c_num','Цифры (пусто — случайный +888…)','','888…')+`<button class="act" onclick="collAdd('number',val('c_num'))">Задать номер</button>${S.coll.phone?`<button class="act red" onclick="collDel('number','')">Убрать номер</button>`:''}`+end()},
@@ -159,6 +171,10 @@ async function sendMsg(to){const t=val('m_text');if(!t)return;await api('/api/ms
 function attrFile(id,kind,fid){const lb=val(fid);pick(async f=>{const buf=await f.arrayBuffer();const j=await api('/api/file',0,buf,'kind='+kind+'&id='+id+'&name='+encodeURIComponent(f.name)+'&label='+encodeURIComponent(lb));if(j.ok){toast('Добавлено');load()}})}
 async function attrBackdrop(id){if((await api('/api/attr/backdrop',{id,name:val('a_bname'),center:val('a_bc'),edge:val('a_be'),pattern:val('a_bp'),text:val('a_bt')})).ok){toast('Фон добавлен');load()}}
 async function attrDel(id,aid){if((await api('/api/attr/del',{id,aid})).ok){load()}}
+function togMem(pid,on){const i=form.mem.indexOf(pid);if(on&&i<0)form.mem.push(pid);if(!on&&i>=0)form.mem.splice(i,1)}
+async function saveChat(id){const j=await api('/api/chat/save',{id,title:val('c_title'),about:val('c_about'),username:val('c_username'),broadcast:!!form.bc,members:form.mem});if(j.ok){toast('Сохранено');await load();if(!id){stack=[];render()}}}
+async function chatSay(id){const t=val('c_say');if(!t)return;if((await api('/api/chat/say',{id,person:+val('c_who'),text:t})).ok){toast('Отправлено');document.getElementById('c_say').value=''}}
+async function delChat(id){if(confirm('Удалить чат?')){await api('/api/chat/delete',{id});stack=[];load()}}
 async function setBal(cur,id){const v=val(id);if(v==='')return;if((await api('/api/wallet/set',{cur,value:+v})).ok){toast('Баланс обновлён');load()}}
 async function addTx(){const a=+val('w_amount');if(!a)return;if((await api('/api/tx/add',{cur:val('w_cur'),amount:a,title:val('w_title')})).ok){toast('Готово');load()}}
 async function upMine(uid){if((await api('/api/mine/upgrade',{uid})).ok){toast('Подарок улучшен');load()}}
