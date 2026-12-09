@@ -1121,6 +1121,33 @@ public class ButterGramOffline {
         }
         if (req instanceof TLRPC.TL_payments_getPaymentForm) {
             final TLRPC.InputInvoice inv = ((TLRPC.TL_payments_getPaymentForm) req).invoice;
+            if (inv instanceof TLRPC.TL_inputInvoiceStarGiftTransfer) {
+                final TLRPC.TL_payments_paymentFormStarGift tf = new TLRPC.TL_payments_paymentFormStarGift();
+                tf.form_id = 4000000000L + random.nextInt(1000000000);
+                tf.invoice = new TLRPC.TL_invoice();
+                tf.invoice.currency = "XTR";
+                final TLRPC.TL_labeledPrice tlp = new TLRPC.TL_labeledPrice();
+                tlp.label = "Transfer";
+                tlp.amount = 25;
+                tf.invoice.prices.add(tlp);
+                return tf;
+            }
+            if (inv instanceof TLRPC.TL_inputInvoiceStarGiftUpgrade) {
+                final MyGift um = giftByInput(((TLRPC.TL_inputInvoiceStarGiftUpgrade) inv).stargift);
+                final Def ud = um == null ? null : defById(um.def);
+                if (ud == null) {
+                    throw new IllegalStateException("ERR:STARGIFT_ID_INVALID");
+                }
+                final TLRPC.TL_payments_paymentFormStarGift uf = new TLRPC.TL_payments_paymentFormStarGift();
+                uf.form_id = 4000000000L + random.nextInt(1000000000);
+                uf.invoice = new TLRPC.TL_invoice();
+                uf.invoice.currency = "XTR";
+                final TLRPC.TL_labeledPrice ulp = new TLRPC.TL_labeledPrice();
+                ulp.label = ud.title;
+                ulp.amount = ud.upgrade;
+                uf.invoice.prices.add(ulp);
+                return uf;
+            }
             if (!(inv instanceof TLRPC.TL_inputInvoiceStarGift)) {
                 return null;
             }
@@ -1140,6 +1167,28 @@ public class ButterGramOffline {
         }
         if (req instanceof TL_stars.TL_payments_sendStarsForm) {
             final TLRPC.InputInvoice inv = ((TL_stars.TL_payments_sendStarsForm) req).invoice;
+            if (inv instanceof TLRPC.TL_inputInvoiceStarGiftTransfer) {
+                final TLRPC.TL_inputInvoiceStarGiftTransfer ti = (TLRPC.TL_inputInvoiceStarGiftTransfer) inv;
+                final long bal = prefs().getLong("stars", 100000L);
+                if (bal < 25) {
+                    throw new IllegalStateException("ERR:BALANCE_TOO_LOW");
+                }
+                setStars(account, bal - 25);
+                tx(account, -25, false, "Передача подарка", "", toId(ti.to_id));
+                transferGift(account, giftByInput(ti.stargift), toId(ti.to_id));
+                final TLRPC.TL_payments_paymentResult tpr = new TLRPC.TL_payments_paymentResult();
+                tpr.updates = new TLRPC.TL_updates();
+                return tpr;
+            }
+            if (inv instanceof TLRPC.TL_inputInvoiceStarGiftUpgrade) {
+                final TL_stars.upgradeStarGift uq = new TL_stars.upgradeStarGift();
+                uq.keep_original_details = ((TLRPC.TL_inputInvoiceStarGiftUpgrade) inv).keep_original_details;
+                uq.stargift = ((TLRPC.TL_inputInvoiceStarGiftUpgrade) inv).stargift;
+                final TLObject ur = answer(account, uq);
+                final TLRPC.TL_payments_paymentResult upr = new TLRPC.TL_payments_paymentResult();
+                upr.updates = ur instanceof TLRPC.Updates ? (TLRPC.Updates) ur : new TLRPC.TL_updates();
+                return upr;
+            }
             if (!(inv instanceof TLRPC.TL_inputInvoiceStarGift)) {
                 return null;
             }
@@ -1166,6 +1215,7 @@ public class ButterGramOffline {
                 final MyGift mg = addMyGift(account, d, false, false, 0, cmt, ig.hide_name);
                 if (ig.include_upgrade && d.upgrade > 0) {
                     mg.unique = true;
+                    mg.keep = true;
                     d.upgraded++;
                     mg.num = d.upgraded;
                     saveDefs();
@@ -1223,6 +1273,14 @@ public class ButterGramOffline {
                 p.prices.add(pr);
             }
             return p;
+        }
+        if (req instanceof TL_stars.transferStarGift) {
+            final TL_stars.transferStarGift tq = (TL_stars.transferStarGift) req;
+            transferGift(account, giftByInput(tq.stargift), toId(tq.to_id));
+            final TLRPC.TL_updates tu = new TLRPC.TL_updates();
+            addUsers(tu.users, account);
+            tu.date = now();
+            return tu;
         }
         if (req instanceof TL_stars.upgradeStarGift) {
             final MyGift m = giftByInput(((TL_stars.upgradeStarGift) req).stargift);
@@ -1891,28 +1949,28 @@ public class ButterGramOffline {
         return 900000000000L + (d.id % 100000000L) * 1000 + (a.id % 1000);
     }
 
+    private static final String[] LIB_NAMES = {"Rosewood", "Carmine", "Fire Engine", "Seal Brown", "Chestnut", "Coral Red", "Strawberry", "Chocolate", "Mystic Pearl", "Burnt Sienna", "Tomato", "Cappuccino", "Copper", "Carrot Juice", "Persimmon", "Desert Sand", "Orange", "Caramel", "Old Gold", "Mustard", "Satin Gold", "Amber", "Pure Gold", "Light Olive", "Khaki Green", "Lemongrass", "Malachite", "Camo Green", "Pistachio", "Shamrock Green", "Dark Green", "Ranger Green", "Hunter Green", "Mint Green", "Emerald", "Pine Green", "Gunship Green", "Pacific Green", "Tactical Pine", "Jade Green", "Aquamarine", "Pacific Cyan", "Deep Cyan", "Turquoise", "Moonstone", "Sky Blue", "Azure Blue", "Gunmetal", "Celtic Blue", "Sapphire", "Silver Blue", "Indigo Dye", "French Blue", "Navy Blue", "Cobalt Blue", "Marine Blue", "Midnight Blue", "Neon Blue", "Cyberpunk", "Electric Indigo", "Lavender", "Grape", "French Violet", "English Violet", "Purple", "Electric Purple", "Dark Lilac", "Fandango", "Mexican Pink", "Burgundy", "Raspberry", "Black", "Onyx Black", "Rifle Green", "Battleship Grey", "Feldgrau", "Steel Grey", "Roman Silver", "Platinum", "Ivory White"};
+    private static final int[] LIB_CENTER = {0xFFB77A77, 0xFFE0574A, 0xFFF05F4F, 0xFF664D45, 0xFFBE6F54, 0xFFDA896B, 0xFFDD8E6F, 0xFFA46E58, 0xFFD08B6D, 0xFFD66F3C, 0xFFE6793E, 0xFFB1907E, 0xFFD08656, 0xFFDB9867, 0xFFE7A75A, 0xFFB39F82, 0xFFD19A3A, 0xFFD09932, 0xFFB58D38, 0xFFD4980D, 0xFFBF9B47, 0xFFDAB345, 0xFFCCAB41, 0xFFC2AF64, 0xFFADB070, 0xFFAEB85A, 0xFF95B457, 0xFF75944D, 0xFF97B07C, 0xFF8AB163, 0xFF516341, 0xFF5F7849, 0xFF8FAE78, 0xFF7ECB82, 0xFF78C585, 0xFF6BA97C, 0xFF558A65, 0xFF6FC793, 0xFF44826B, 0xFF55C49C, 0xFF60B195, 0xFF5ABEA6, 0xFF31B5AA, 0xFF5EC0B8, 0xFF7EB1B4, 0xFF58B4C8, 0xFF5DB1CB, 0xFF4C5D63, 0xFF45B8ED, 0xFF58A3C8, 0xFF80A4B8, 0xFF537991, 0xFF5C9BC4, 0xFF6C9EDD, 0xFF6088CF, 0xFF4E689C, 0xFF5C6985, 0xFF7596F9, 0xFF858FF3, 0xFFA980F3, 0xFFB789E4, 0xFF9D74C1, 0xFFC260E6, 0xFFB186BB, 0xFFAE6CAE, 0xFFCA70C6, 0xFFB17DA5, 0xFFE28AB6, 0xFFE36692, 0xFFA35E66, 0xFFE07B85, 0xFF363738, 0xFF464A4D, 0xFF64695C, 0xFF8C8C85, 0xFF899288, 0xFF97A2AC, 0xFFA3A8B5, 0xFFB2AEA7, 0xFFBAB6B1};
+    private static final int[] LIB_EDGE = {0xFF814C52, 0xFFA8383B, 0xFFC43949, 0xFF47362E, 0xFF994838, 0xFFC4654F, 0xFFB75A60, 0xFF74443B, 0xFFB05770, 0xFFB54B2D, 0xFFD44E3F, 0xFF7C6356, 0xFF9D6531, 0xFFC76F4F, 0xFFC5675F, 0xFF7E735B, 0xFFC06F47, 0xFFB77431, 0xFF946925, 0xFFC47712, 0xFF8D7739, 0xFFB1802A, 0xFF987B32, 0xFF887E45, 0xFF6B7D54, 0xFF559345, 0xFF3D9755, 0xFF547341, 0xFF5C814C, 0xFF559345, 0xFF2B452F, 0xFF3C4F3B, 0xFF4B825B, 0xFF459E5A, 0xFF42A171, 0xFF3E7970, 0xFF3D6657, 0xFF3B9C84, 0xFF2F6369, 0xFF3B9977, 0xFF46ABB4, 0xFF3D95BA, 0xFF189599, 0xFF3D928E, 0xFF588390, 0xFF538BC2, 0xFF448BAB, 0xFF2F3B42, 0xFF3886D9, 0xFF5379C2, 0xFF607C91, 0xFF416479, 0xFF37739A, 0xFF5C6EC9, 0xFF5162B8, 0xFF3B4B7A, 0xFF354057, 0xFF6862E4, 0xFF865FD3, 0xFF5B62D8, 0xFF8A5ABC, 0xFF794DA0, 0xFF914ED9, 0xFF875A91, 0xFF844784, 0xFF9662D4, 0xFF8C577A, 0xFFA4588B, 0xFFC9497C, 0xFF6D414A, 0xFFB65980, 0xFF0E0F0F, 0xFF282C2E, 0xFF4B5241, 0xFF6C6C66, 0xFF5E6B63, 0xFF63727C, 0xFF7C808A, 0xFF88847E, 0xFFA19D97};
+    private static final int[] LIB_PATTERN = {0xFF551C22, 0xFF4F0100, 0xFF690009, 0xFF0A0605, 0xFF601508, 0xFF891200, 0xFFA90C0C, 0xFF3E0A02, 0xFF9B0526, 0xFF6B0902, 0xFF800B00, 0xFFEBD4C8, 0xFF602901, 0xFF8E2100, 0xFFAD0E00, 0xFF504429, 0xFF9D3907, 0xFF7D3600, 0xFF4F3302, 0xFF7A2500, 0xFF5D3B00, 0xFF7A3100, 0xFF703C00, 0xFF594C04, 0xFF39501B, 0xFF466A07, 0xFF046B06, 0xFF163701, 0xFF28471B, 0xFF126B00, 0xFF000501, 0xFF102209, 0xFF1C491F, 0xFF026B22, 0xFF006532, 0xFF0B4833, 0xFF07261D, 0xFF006149, 0xFF002624, 0xFF044931, 0xFF035F67, 0xFF02648D, 0xFF004F4F, 0xFF11534C, 0xFF164552, 0xFF07609B, 0xFF025074, 0xFF04080A, 0xFF003E85, 0xFF0D45B6, 0xFF15374B, 0xFF031B29, 0xFF073B5C, 0xFF1239A2, 0xFF13247C, 0xFF010821, 0xFF030A18, 0xFF2828BC, 0xFF4318A6, 0xFF3722AB, 0xFF5B10AB, 0xFF3E0A6B, 0xFF4A018A, 0xFF54225F, 0xFF470C47, 0xFF620FB4, 0xFF652852, 0xFF8E054E, 0xFF750230, 0xFF340307, 0xFF890638, 0xFF6C6868, 0xFF000000, 0xFF0F120B, 0xFF2B2A20, 0xFF1C261F, 0xFF334552, 0xFF3F4550, 0xFF3D382D, 0xFF665F52};
+    private static final int[] LIB_TEXT = {0xFFEDCACD, 0xFFFFB7AD, 0xFFFFB7A6, 0xFFD4BCB5, 0xFFFEC6B9, 0xFFFFD9D2, 0xFFFFD3D3, 0xFFE4B6AC, 0xFFFEDDE0, 0xFFFFCCB0, 0xFFFFCCBD, 0xFF4A3226, 0xFFF4D8BE, 0xFFFFD7CA, 0xFFFFE4D7, 0xFFF2E5CD, 0xFFFFE1C3, 0xFFFFD9B3, 0xFFFFDD8C, 0xFFFFDE9C, 0xFFFEE4A9, 0xFFFFEDC7, 0xFFFFE5AB, 0xFFF5EBBC, 0xFFD3E6BB, 0xFFD8F2C2, 0xFFC2EFBE, 0xFFCFE8B9, 0xFFD9F2C9, 0xFFD5FBC8, 0xFFBFD1A9, 0xFFB7C4B5, 0xFFD8F5DE, 0xFFBDFFCC, 0xFFB9F9D9, 0xFFD8F5E5, 0xFFB5E0D4, 0xFFC6FFF0, 0xFFB7E6D3, 0xFFBEFEE7, 0xFFC7FDFE, 0xFFB6EFFF, 0xFFD1FFFD, 0xFFBDF8F2, 0xFFDAF5FD, 0xFFCDE8FD, 0xFFB5ECFF, 0xFFB6C5CC, 0xFFC2E7FF, 0xFFC1DEFF, 0xFFC9E4F4, 0xFFC2DCEE, 0xFFC1E3F9, 0xFFD3E1FF, 0xFFC2D3F5, 0xFFBBCBF2, 0xFFBFCCE0, 0xFFCFDDFF, 0xFFE0D9FF, 0xFFD8D8FF, 0xFFE8D1FF, 0xFFE0BDFE, 0xFFEBC7FF, 0xFFE6C7ED, 0xFFF3CBF3, 0xFFEBCEFF, 0xFFF0C4E2, 0xFFFFC7EB, 0xFFFFD6E6, 0xFFE7BCC0, 0xFFFFD6E6, 0xFF8C8F91, 0xFF9EA1A2, 0xFFC3C7BD, 0xFFCFCEC4, 0xFFDEE9E1, 0xFFDFE4E8, 0xFFDADFE2, 0xFFE9E7E2, 0xFFF5F4F2};
+
     private static Attr pickAttr(Def d, int kind, java.util.Random rr) {
         final ArrayList<Attr> l = new ArrayList<>();
         for (Attr a : d.attrs) {
             if (a.kind == kind) l.add(a);
         }
         if (l.isEmpty() && kind == 2) {
-            // shared library: gifts without own backdrops get one of the built-in presets
-            final String[][] P = {
-                    {"Cherry", "#e8566a", "#a3243b", "#ff9aa8"}, {"Ocean", "#3aa6e8", "#1b5e9e", "#8fd3ff"},
-                    {"Emerald", "#3fbf84", "#15724a", "#8ff0c0"}, {"Amethyst", "#a06be8", "#5a2da3", "#cfa8ff"},
-                    {"Gold", "#e8b83a", "#9a6a12", "#ffe08a"}, {"Onyx", "#4a4f5a", "#14161b", "#9aa3b5"},
-                    {"Sunset", "#f2884b", "#b0391d", "#ffc08f"}, {"Mint", "#5fd6c8", "#1d7f78", "#b4fff6"},
-                    {"Rose", "#f27fb2", "#a8336a", "#ffc2de"}, {"Sky", "#6fa8f5", "#2a4fa8", "#bcd6ff"}};
-            final int i = rr.nextInt(P.length);
+            // shared library: the real collectible backdrop palette taken from the ButterGram sources
+            final int i = rr.nextInt(LIB_NAMES.length);
             final Attr a = new Attr();
             a.id = 500 + i;
             a.kind = 2;
-            a.name = P[i][0];
-            a.center = colorOf(P[i][1]);
-            a.edge = colorOf(P[i][2]);
-            a.pattern = colorOf(P[i][3]);
-            a.text = colorOf("#ffffff");
+            a.name = LIB_NAMES[i];
+            a.center = LIB_CENTER[i] & 0xFFFFFF;
+            a.edge = LIB_EDGE[i] & 0xFFFFFF;
+            a.pattern = LIB_PATTERN[i] & 0xFFFFFF;
+            a.text = LIB_TEXT[i] & 0xFFFFFF;
             return a;
         }
         return l.isEmpty() ? null : l.get(rr.nextInt(l.size()));
@@ -3845,6 +3903,13 @@ public class ButterGramOffline {
                     final Badge b = badgeById(id);
                     if (b == null) return "{\"ok\":false,\"error\":\"no badge\"}";
                     b.file = out.getAbsolutePath();
+                    // the client caches emoji documents by id, so a new file needs a new id
+                    final long oldId = b.id;
+                    b.id = 7300000000L + world().getInt("badge_counter", 0);
+                    world().edit().putInt("badge_counter", world().getInt("badge_counter", 0) + 1).apply();
+                    for (long pid : allProfiles()) {
+                        if (prefsOf(pid).getLong("badge", 0) == oldId) prefsOf(pid).edit().putLong("badge", b.id).apply();
+                    }
                     saveBadges();
                     applySelf(account);
                 }
@@ -4329,6 +4394,40 @@ public class ButterGramOffline {
                 }
             }
         }, 150);
+    }
+
+    private static void transferGift(int account, MyGift m, long to) {
+        if (m == null) {
+            throw new IllegalStateException("ERR:STARGIFT_ID_INVALID");
+        }
+        myGifts.remove(m);
+        saveMyGifts();
+        refreshGifts(account);
+        if (to != selfId() && isOtherProfile(to)) {
+            final MyGift c = new MyGift();
+            c.uid = m.uid;
+            c.def = m.def;
+            c.num = m.num;
+            c.unique = m.unique;
+            c.bd = m.bd;
+            c.from = selfId();
+            c.comment = m.comment;
+            c.date = now();
+            Utilities.stageQueue.postRunnable(() -> {
+                synchronized (ButterGramOffline.class) {
+                    try {
+                        enterProfile(to);
+                        myGifts.add(c);
+                        saveMyGifts();
+                    } catch (Throwable t) {
+                        FileLog.e(t);
+                    } finally {
+                        enter(account);
+                    }
+                }
+            }, 300);
+        }
+        log("gift " + m.uid + " transferred to " + to);
     }
 
     private static void crossGift(int account, Def d, MyGift mg, long to) {
