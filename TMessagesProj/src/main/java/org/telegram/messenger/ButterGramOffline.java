@@ -196,6 +196,18 @@ public class ButterGramOffline {
         }
     }
 
+    private static <T> T asProfile(long pid, java.util.function.Supplier<T> sup) {
+        synchronized (ButterGramOffline.class) {
+            final long back = activeId;
+            try {
+                enterProfile(pid);
+                return sup.get();
+            } finally {
+                enterProfile(back);
+            }
+        }
+    }
+
     private static void enter(int account) {
         synchronized (ButterGramOffline.class) {
             long id = slotId(account);
@@ -1017,10 +1029,19 @@ public class ButterGramOffline {
                 f.about = "BotFather — бот, который помогает создавать и настраивать ботов.";
             } else if (pp != null) {
                 f.about = pp.about;
+            } else if (isOtherProfile(uid)) {
+                f.about = prefsOf(uid).getString("about", "");
             } else {
                 f.about = prefs().getString("about", "");
             }
             f.flags |= 2;
+            if (!isSelf && isOtherProfile(uid)) {
+                final TLRPC.TL_photo ph = avatarPhoto(uid);
+                if (ph != null) {
+                    f.profile_photo = ph;
+                    f.flags |= 4;
+                }
+            }
             if (u.bot) {
                 final org.telegram.tgnet.tl.TL_bots.TL_botInfo bi = uid == BOT_ID ? botInfo() : plainBotInfo(uid, f.about);
                 f.bot_info = bi;
@@ -1042,7 +1063,13 @@ public class ButterGramOffline {
             }
             f.notify_settings = new TLRPC.TL_peerNotifySettings();
             f.settings = new TLRPC.TL_peerSettings();
-            f.stargifts_count = isSelf ? myGifts.size() : 0;
+            f.stargifts_count = isSelf ? myGifts.size() : isOtherProfile(uid) ? asProfile(uid, () -> {
+                int n = 0;
+                for (MyGift mg : myGifts) {
+                    if (!mg.unsaved) n++;
+                }
+                return n;
+            }) : 0;
             f.flags2 |= (1 << 18);
             log("getFullUser " + uid + " gifts=" + f.stargifts_count);
             r.full_user = f;
@@ -1564,9 +1591,13 @@ public class ButterGramOffline {
         }
         if (req instanceof TL_stars.getSavedStarGifts) {
             final TL_stars.TL_payments_savedStarGifts r = new TL_stars.TL_payments_savedStarGifts();
-            if (isSelfPeer(((TL_stars.getSavedStarGifts) req).peer)) {
+            final long gpid = toId(((TL_stars.getSavedStarGifts) req).peer);
+            final boolean gself = isSelfPeer(((TL_stars.getSavedStarGifts) req).peer);
+            if (gself || isOtherProfile(gpid)) {
                 final TL_stars.getSavedStarGifts gq = (TL_stars.getSavedStarGifts) req;
-                for (TL_stars.SavedStarGift sg : savedGifts(account)) {
+                final ArrayList<TL_stars.SavedStarGift> glist = gself ? savedGifts(account) : asProfile(gpid, () -> savedGifts(account));
+                for (TL_stars.SavedStarGift sg : glist) {
+                    if (!gself && sg.unsaved) continue;
                     final boolean uq = sg.gift instanceof TL_stars.TL_starGiftUnique;
                     if (gq.exclude_unsaved && sg.unsaved) continue;
                     if (gq.exclude_saved && !sg.unsaved) continue;
@@ -1578,7 +1609,7 @@ public class ButterGramOffline {
             }
             r.count = r.gifts.size();
             log("getSavedStarGifts -> " + r.count);
-            r.users.add(self(account));
+            addUsers(r.users, account);
             return r;
         }
         if (req instanceof TLRPC.TL_messages_requestWebView) {
@@ -1646,6 +1677,7 @@ public class ButterGramOffline {
         int edge = 0x1e3a8a;
         int pattern = 0x60a5fa;
         int text = 0xffffff;
+        int rarity;
     }
 
     private static final class MyGift {
@@ -1747,6 +1779,7 @@ public class ButterGramOffline {
                             at.edge = ao.optInt("edge", at.edge);
                             at.pattern = ao.optInt("pattern", at.pattern);
                             at.text = ao.optInt("text", at.text);
+                            at.rarity = ao.optInt("rarity", 0);
                             d.attrs.add(at);
                         }
                     }
@@ -1822,6 +1855,7 @@ public class ButterGramOffline {
                     ao.put("edge", at.edge);
                     ao.put("pattern", at.pattern);
                     ao.put("text", at.text);
+                    ao.put("rarity", at.rarity);
                     aa.put(ao);
                 }
                 o.put("attrs", aa);
@@ -2071,7 +2105,7 @@ public class ButterGramOffline {
             model.name = d.title;
             model.document = makeDoc(account, d.id, d.glyph, false, d.file);
         }
-        setRarity(model, Math.max(1, 1000 / attrCount(d, 0)));
+        setRarity(model, am != null && am.rarity > 0 ? am.rarity : Math.max(1, 1000 / attrCount(d, 0)));
         return model;
     }
 
@@ -2084,7 +2118,7 @@ public class ButterGramOffline {
             pat.name = "Sparkles";
             pat.document = makeDoc(account, patternId(d), d.glyph, true, d.file);
         }
-        setRarity(pat, Math.max(1, 1000 / attrCount(d, 1)));
+        setRarity(pat, ap != null && ap.rarity > 0 ? ap.rarity : Math.max(1, 1000 / attrCount(d, 1)));
         return pat;
     }
 
@@ -2096,7 +2130,7 @@ public class ButterGramOffline {
         bd.edge_color = ab.edge;
         bd.pattern_color = ab.pattern;
         bd.text_color = ab.text;
-        setRarity(bd, Math.max(1, 1000 / attrCount(d, 2)));
+        setRarity(bd, ab.rarity > 0 ? ab.rarity : Math.max(1, 1000 / attrCount(d, 2)));
         return bd;
     }
 
@@ -2387,12 +2421,14 @@ public class ButterGramOffline {
         return si;
     }
 
-    private static org.telegram.tgnet.tl.TL_stories.TL_peerStories myPeerStories() {
+    private static org.telegram.tgnet.tl.TL_stories.TL_peerStories myPeerStories(boolean out) {
         final org.telegram.tgnet.tl.TL_stories.TL_peerStories ps = new org.telegram.tgnet.tl.TL_stories.TL_peerStories();
         ps.peer = peer(selfId());
         int maxRead = 0;
         for (Story st : stories) {
-            ps.stories.add(storyItem(st));
+            final org.telegram.tgnet.tl.TL_stories.StoryItem sit = storyItem(st);
+            if (sit instanceof org.telegram.tgnet.tl.TL_stories.TL_storyItem) ((org.telegram.tgnet.tl.TL_stories.TL_storyItem) sit).out = out;
+            ps.stories.add(sit);
             maxRead = Math.max(maxRead, st.id);
         }
         ps.max_read_id = maxRead;
@@ -2457,7 +2493,15 @@ public class ButterGramOffline {
             final org.telegram.tgnet.tl.TL_stories.TL_stories_allStories r = new org.telegram.tgnet.tl.TL_stories.TL_stories_allStories();
             r.state = "s" + stories.size();
             if (!stories.isEmpty()) {
-                r.peer_stories.add(myPeerStories());
+                r.peer_stories.add(myPeerStories(true));
+            }
+            for (long opid : allProfiles()) {
+                if (opid == selfId()) continue;
+                final org.telegram.tgnet.tl.TL_stories.TL_peerStories ops = asProfile(opid, () -> {
+                    purgeStories();
+                    return stories.isEmpty() ? null : myPeerStories(false);
+                });
+                if (ops != null) r.peer_stories.add(ops);
             }
             r.count = r.peer_stories.size();
             r.stealth_mode = new org.telegram.tgnet.tl.TL_stories.TL_storiesStealthMode();
@@ -2469,7 +2513,12 @@ public class ButterGramOffline {
             final org.telegram.tgnet.tl.TL_stories.TL_stories_peerStories r = new org.telegram.tgnet.tl.TL_stories.TL_stories_peerStories();
             final long pid = toId(((org.telegram.tgnet.tl.TL_stories.TL_stories_getPeerStories) req).peer);
             if (pid == selfId() || isSelfPeer(((org.telegram.tgnet.tl.TL_stories.TL_stories_getPeerStories) req).peer)) {
-                r.stories = myPeerStories();
+                r.stories = myPeerStories(true);
+            } else if (isOtherProfile(pid)) {
+                r.stories = asProfile(pid, () -> {
+                    purgeStories();
+                    return myPeerStories(false);
+                });
             } else {
                 final org.telegram.tgnet.tl.TL_stories.TL_peerStories ps = new org.telegram.tgnet.tl.TL_stories.TL_peerStories();
                 ps.peer = peer(pid);
@@ -3927,6 +3976,7 @@ public class ButterGramOffline {
                 ao.put("edge", hexOf(at.edge));
                 ao.put("pattern", hexOf(at.pattern));
                 ao.put("text", hexOf(at.text));
+                ao.put("rarity", at.rarity);
                 aj.put(ao);
             }
             j.put("attrs", aj);
@@ -4033,6 +4083,8 @@ public class ButterGramOffline {
                     a.kind = "model".equals(kind) ? 0 : 1;
                     final String lb = q.get("label");
                     a.name = lb == null || lb.isEmpty() ? (a.kind == 0 ? "Model " : "Pattern ") + (a.id + 1) : lb;
+                    final String rq = q.get("rarity");
+                    if (rq != null && !rq.isEmpty()) a.rarity = Math.max(0, Math.min(1000, Integer.parseInt(rq)));
                     final File of = new File(dir(), "attr_" + id + "_" + a.id + extOf(nm));
                     try (FileOutputStream os = new FileOutputStream(of)) {
                         os.write(body);
@@ -4257,9 +4309,20 @@ public class ButterGramOffline {
                     a.edge = colorOf(in.optString("edge", "#1e3a8a"));
                     a.pattern = colorOf(in.optString("pattern", "#60a5fa"));
                     a.text = colorOf(in.optString("text", "#ffffff"));
+                    a.rarity = Math.max(0, Math.min(1000, in.optInt("rarity", 0)));
                     d.attrs.add(a);
                     saveDefs();
                     refreshGifts(account);
+                    return "{\"ok\":true}";
+                }
+                case "/api/attr/rarity": {
+                    final Def d = defById(in.getLong("id"));
+                    if (d == null) return "{\"ok\":false,\"error\":\"no gift\"}";
+                    final long aid = in.getLong("aid");
+                    for (Attr x : d.attrs) {
+                        if (x.id == aid) x.rarity = Math.max(0, Math.min(1000, in.optInt("rarity", 0)));
+                    }
+                    saveDefs();
                     return "{\"ok\":true}";
                 }
                 case "/api/attr/del": {
