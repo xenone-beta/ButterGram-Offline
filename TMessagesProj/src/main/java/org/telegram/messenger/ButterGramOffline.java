@@ -1166,7 +1166,6 @@ public class ButterGramOffline {
                 final MyGift mg = addMyGift(account, d, false, false, 0, cmt, ig.hide_name);
                 if (ig.include_upgrade && d.upgrade > 0) {
                     mg.unique = true;
-                    mg.keep = ig.keep_original_details;
                     d.upgraded++;
                     mg.num = d.upgraded;
                     saveDefs();
