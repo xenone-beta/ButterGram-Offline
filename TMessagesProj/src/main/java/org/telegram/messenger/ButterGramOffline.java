@@ -1261,17 +1261,31 @@ public class ButterGramOffline {
             final Def d = defById(((TL_stars.getStarGiftUpgradePreview) req).gift_id);
             final TL_stars.starGiftUpgradePreview p = new TL_stars.starGiftUpgradePreview();
             if (d != null) {
-                for (int i = 0; i < 4; i++) {
-                    final MyGift tmp = new MyGift();
-                    tmp.uid = 1;
-                    tmp.num = i + 1;
-                    tmp.bd = i * 3;
-                    final TL_stars.TL_starGiftUnique u = uniqueOf(account, d, tmp);
-                    if (i == 0) {
-                        p.sample_attributes.add(u.attributes.get(0));
-                        p.sample_attributes.add(u.attributes.get(1));
+                boolean any = false;
+                for (Attr a : d.attrs) {
+                    if (a.kind == 0) {
+                        p.sample_attributes.add(modelAttr(account, d, a));
+                        any = true;
                     }
-                    p.sample_attributes.add(u.attributes.get(2));
+                }
+                if (!any) p.sample_attributes.add(modelAttr(account, d, null));
+                any = false;
+                for (Attr a : d.attrs) {
+                    if (a.kind == 1) {
+                        p.sample_attributes.add(patternAttr(account, d, a));
+                        any = true;
+                    }
+                }
+                if (!any) p.sample_attributes.add(patternAttr(account, d, null));
+                any = false;
+                for (Attr a : d.attrs) {
+                    if (a.kind == 2) {
+                        p.sample_attributes.add(backdropAttr(d, a));
+                        any = true;
+                    }
+                }
+                if (!any) {
+                    for (int k = 0; k < LIB_NAMES.length; k++) p.sample_attributes.add(backdropAttr(d, libAttr(k)));
                 }
                 final TL_stars.StarGiftUpgradePrice pr = new TL_stars.StarGiftUpgradePrice();
                 pr.date = now();
@@ -2022,23 +2036,77 @@ public class ButterGramOffline {
     private static final int[] LIB_PATTERN = {0xFF551C22, 0xFF4F0100, 0xFF690009, 0xFF0A0605, 0xFF601508, 0xFF891200, 0xFFA90C0C, 0xFF3E0A02, 0xFF9B0526, 0xFF6B0902, 0xFF800B00, 0xFFEBD4C8, 0xFF602901, 0xFF8E2100, 0xFFAD0E00, 0xFF504429, 0xFF9D3907, 0xFF7D3600, 0xFF4F3302, 0xFF7A2500, 0xFF5D3B00, 0xFF7A3100, 0xFF703C00, 0xFF594C04, 0xFF39501B, 0xFF466A07, 0xFF046B06, 0xFF163701, 0xFF28471B, 0xFF126B00, 0xFF000501, 0xFF102209, 0xFF1C491F, 0xFF026B22, 0xFF006532, 0xFF0B4833, 0xFF07261D, 0xFF006149, 0xFF002624, 0xFF044931, 0xFF035F67, 0xFF02648D, 0xFF004F4F, 0xFF11534C, 0xFF164552, 0xFF07609B, 0xFF025074, 0xFF04080A, 0xFF003E85, 0xFF0D45B6, 0xFF15374B, 0xFF031B29, 0xFF073B5C, 0xFF1239A2, 0xFF13247C, 0xFF010821, 0xFF030A18, 0xFF2828BC, 0xFF4318A6, 0xFF3722AB, 0xFF5B10AB, 0xFF3E0A6B, 0xFF4A018A, 0xFF54225F, 0xFF470C47, 0xFF620FB4, 0xFF652852, 0xFF8E054E, 0xFF750230, 0xFF340307, 0xFF890638, 0xFF6C6868, 0xFF000000, 0xFF0F120B, 0xFF2B2A20, 0xFF1C261F, 0xFF334552, 0xFF3F4550, 0xFF3D382D, 0xFF665F52};
     private static final int[] LIB_TEXT = {0xFFEDCACD, 0xFFFFB7AD, 0xFFFFB7A6, 0xFFD4BCB5, 0xFFFEC6B9, 0xFFFFD9D2, 0xFFFFD3D3, 0xFFE4B6AC, 0xFFFEDDE0, 0xFFFFCCB0, 0xFFFFCCBD, 0xFF4A3226, 0xFFF4D8BE, 0xFFFFD7CA, 0xFFFFE4D7, 0xFFF2E5CD, 0xFFFFE1C3, 0xFFFFD9B3, 0xFFFFDD8C, 0xFFFFDE9C, 0xFFFEE4A9, 0xFFFFEDC7, 0xFFFFE5AB, 0xFFF5EBBC, 0xFFD3E6BB, 0xFFD8F2C2, 0xFFC2EFBE, 0xFFCFE8B9, 0xFFD9F2C9, 0xFFD5FBC8, 0xFFBFD1A9, 0xFFB7C4B5, 0xFFD8F5DE, 0xFFBDFFCC, 0xFFB9F9D9, 0xFFD8F5E5, 0xFFB5E0D4, 0xFFC6FFF0, 0xFFB7E6D3, 0xFFBEFEE7, 0xFFC7FDFE, 0xFFB6EFFF, 0xFFD1FFFD, 0xFFBDF8F2, 0xFFDAF5FD, 0xFFCDE8FD, 0xFFB5ECFF, 0xFFB6C5CC, 0xFFC2E7FF, 0xFFC1DEFF, 0xFFC9E4F4, 0xFFC2DCEE, 0xFFC1E3F9, 0xFFD3E1FF, 0xFFC2D3F5, 0xFFBBCBF2, 0xFFBFCCE0, 0xFFCFDDFF, 0xFFE0D9FF, 0xFFD8D8FF, 0xFFE8D1FF, 0xFFE0BDFE, 0xFFEBC7FF, 0xFFE6C7ED, 0xFFF3CBF3, 0xFFEBCEFF, 0xFFF0C4E2, 0xFFFFC7EB, 0xFFFFD6E6, 0xFFE7BCC0, 0xFFFFD6E6, 0xFF8C8F91, 0xFF9EA1A2, 0xFFC3C7BD, 0xFFCFCEC4, 0xFFDEE9E1, 0xFFDFE4E8, 0xFFDADFE2, 0xFFE9E7E2, 0xFFF5F4F2};
 
+    private static Attr libAttr(int i) {
+        final Attr a = new Attr();
+        a.id = 500 + i;
+        a.kind = 2;
+        a.name = LIB_NAMES[i];
+        a.center = LIB_CENTER[i] & 0xFFFFFF;
+        a.edge = LIB_EDGE[i] & 0xFFFFFF;
+        a.pattern = LIB_PATTERN[i] & 0xFFFFFF;
+        a.text = LIB_TEXT[i] & 0xFFFFFF;
+        return a;
+    }
+
+    private static int attrCount(Def d, int kind) {
+        int n = 0;
+        for (Attr a : d.attrs) {
+            if (a.kind == kind) n++;
+        }
+        return n == 0 ? (kind == 2 ? LIB_NAMES.length : 1) : n;
+    }
+
+    private static void setRarity(TL_stars.StarGiftAttribute at, int permille) {
+        final TL_stars.TL_starGiftAttributeRarity r = new TL_stars.TL_starGiftAttributeRarity();
+        r.permille = permille;
+        at.rarity = r;
+    }
+
+    private static TL_stars.starGiftAttributeModel modelAttr(int account, Def d, Attr am) {
+        final TL_stars.starGiftAttributeModel model = new TL_stars.starGiftAttributeModel();
+        if (am != null) {
+            model.name = am.name;
+            model.document = makeDoc(account, attrDocId(d, am), d.glyph, false, am.file);
+        } else {
+            model.name = d.title;
+            model.document = makeDoc(account, d.id, d.glyph, false, d.file);
+        }
+        setRarity(model, Math.max(1, 1000 / attrCount(d, 0)));
+        return model;
+    }
+
+    private static TL_stars.starGiftAttributePattern patternAttr(int account, Def d, Attr ap) {
+        final TL_stars.starGiftAttributePattern pat = new TL_stars.starGiftAttributePattern();
+        if (ap != null) {
+            pat.name = ap.name;
+            pat.document = makeDoc(account, attrDocId(d, ap), d.glyph, true, ap.file);
+        } else {
+            pat.name = "Sparkles";
+            pat.document = makeDoc(account, patternId(d), d.glyph, true, d.file);
+        }
+        setRarity(pat, Math.max(1, 1000 / attrCount(d, 1)));
+        return pat;
+    }
+
+    private static TL_stars.starGiftAttributeBackdrop backdropAttr(Def d, Attr ab) {
+        final TL_stars.starGiftAttributeBackdrop bd = new TL_stars.starGiftAttributeBackdrop();
+        bd.name = ab.name;
+        bd.backdrop_id = (int) (ab.id % 100000) + 100;
+        bd.center_color = ab.center;
+        bd.edge_color = ab.edge;
+        bd.pattern_color = ab.pattern;
+        bd.text_color = ab.text;
+        setRarity(bd, Math.max(1, 1000 / attrCount(d, 2)));
+        return bd;
+    }
+
     private static Attr pickAttr(Def d, int kind, java.util.Random rr) {
         final ArrayList<Attr> l = new ArrayList<>();
         for (Attr a : d.attrs) {
             if (a.kind == kind) l.add(a);
         }
         if (l.isEmpty() && kind == 2) {
-            // shared library: the real collectible backdrop palette taken from the ButterGram sources
-            final int i = rr.nextInt(LIB_NAMES.length);
-            final Attr a = new Attr();
-            a.id = 500 + i;
-            a.kind = 2;
-            a.name = LIB_NAMES[i];
-            a.center = LIB_CENTER[i] & 0xFFFFFF;
-            a.edge = LIB_EDGE[i] & 0xFFFFFF;
-            a.pattern = LIB_PATTERN[i] & 0xFFFFFF;
-            a.text = LIB_TEXT[i] & 0xFFFFFF;
-            return a;
+            return libAttr(rr.nextInt(LIB_NAMES.length));
         }
         return l.isEmpty() ? null : l.get(rr.nextInt(l.size()));
     }
@@ -2096,43 +2164,9 @@ public class ButterGramOffline {
         final Attr ap = pickAttr(d, 1, rr);
         final Attr ab = pickAttr(d, 2, rr);
 
-        final TL_stars.starGiftAttributeModel model = new TL_stars.starGiftAttributeModel();
-        if (am != null) {
-            model.name = am.name;
-            model.document = makeDoc(account, attrDocId(d, am), d.glyph, false, am.file);
-        } else {
-            model.name = d.title;
-            model.document = makeDoc(account, d.id, d.glyph, false, d.file);
-        }
-        g.attributes.add(model);
-
-        final TL_stars.starGiftAttributePattern pat = new TL_stars.starGiftAttributePattern();
-        if (ap != null) {
-            pat.name = ap.name;
-            pat.document = makeDoc(account, attrDocId(d, ap), d.glyph, true, ap.file);
-        } else {
-            pat.name = "Sparkles";
-            pat.document = makeDoc(account, patternId(d), d.glyph, true, d.file);
-        }
-        g.attributes.add(pat);
-
-        final int[] c = BACKDROPS[Math.abs(m.bd) % BACKDROPS.length];
-        final TL_stars.starGiftAttributeBackdrop bd = new TL_stars.starGiftAttributeBackdrop();
-        if (ab != null) {
-            bd.name = ab.name;
-            bd.backdrop_id = (int) (ab.id % 100000) + 100;
-            bd.center_color = ab.center;
-            bd.edge_color = ab.edge;
-            bd.pattern_color = ab.pattern;
-            bd.text_color = ab.text;
-        } else {
-            bd.name = "Backdrop " + (Math.abs(m.bd) % BACKDROPS.length + 1);
-            bd.backdrop_id = Math.abs(m.bd) % BACKDROPS.length;
-            bd.center_color = c[0];
-            bd.edge_color = c[1];
-            bd.pattern_color = c[2];
-            bd.text_color = 0xFFFFFF;
-        }
+        g.attributes.add(modelAttr(account, d, am));
+        g.attributes.add(patternAttr(account, d, ap));
+        final TL_stars.starGiftAttributeBackdrop bd = backdropAttr(d, ab != null ? ab : libAttr(Math.abs(m.bd) % LIB_NAMES.length));
         g.attributes.add(bd);
         if (m.keep) {
             final TL_stars.starGiftAttributeOriginalDetails od = new TL_stars.starGiftAttributeOriginalDetails();
