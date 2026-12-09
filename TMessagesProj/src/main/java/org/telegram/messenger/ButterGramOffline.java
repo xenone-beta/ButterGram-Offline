@@ -1877,8 +1877,8 @@ public class ButterGramOffline {
         d.file_reference = new byte[0];
         d.date = now();
         d.dc_id = 2;
-        String ext = "png";
-        d.mime_type = "image/png";
+        String ext = "webp";
+        d.mime_type = "image/webp";
         File src = null;
         if (file != null && !file.isEmpty() && new File(file).exists()) {
             src = new File(file);
@@ -1944,9 +1944,20 @@ public class ButterGramOffline {
                     p.setTextSize(sparkle ? 170 : 200);
                     p.setColor(0xFFFFFFFF);
                     final Paint.FontMetrics fm = p.getFontMetrics();
-                    c.drawText(sparkle ? "✦" : glyph, 128, 128 - (fm.ascent + fm.descent) / 2f, p);
+                    if (sparkle) {
+                        final android.graphics.Path sp = new android.graphics.Path();
+                        sp.moveTo(128, 20);
+                        sp.quadTo(140, 116, 236, 128);
+                        sp.quadTo(140, 140, 128, 236);
+                        sp.quadTo(116, 140, 20, 128);
+                        sp.quadTo(116, 116, 128, 20);
+                        sp.close();
+                        c.drawPath(sp, p);
+                    } else {
+                        c.drawText(glyph, 128, 128 - (fm.ascent + fm.descent) / 2f, p);
+                    }
                     try (FileOutputStream os = new FileOutputStream(out)) {
-                        bmp.compress(Bitmap.CompressFormat.PNG, 100, os);
+                        bmp.compress(android.os.Build.VERSION.SDK_INT >= 30 ? Bitmap.CompressFormat.WEBP_LOSSLESS : Bitmap.CompressFormat.WEBP, 100, os);
                     }
                     bmp.recycle();
                 }
@@ -1962,7 +1973,7 @@ public class ButterGramOffline {
     private static TLRPC.Document emojiDoc(int account, long id) {
         for (Def d : defs) {
             if (d.id == id) return makeDoc(account, d.id, d.glyph, false, d.file);
-            if (patternId(d) == id) return makeDoc(account, id, d.glyph, true, null);
+            if (patternId(d) == id) return makeDoc(account, id, d.glyph, true, d.file);
             for (Attr a : d.attrs) {
                 if (a.kind < 2 && attrDocId(d, a) == id) return makeDoc(account, id, d.glyph, a.kind == 1, a.file);
             }
@@ -2073,7 +2084,7 @@ public class ButterGramOffline {
             pat.document = makeDoc(account, attrDocId(d, ap), d.glyph, true, ap.file);
         } else {
             pat.name = "Sparkles";
-            pat.document = makeDoc(account, patternId(d), d.glyph, true, null);
+            pat.document = makeDoc(account, patternId(d), d.glyph, true, d.file);
         }
         g.attributes.add(pat);
 
