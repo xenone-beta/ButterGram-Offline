@@ -1355,6 +1355,12 @@ public class ButterGramOffline {
             pushUser(account, pid);
             return new TLRPC.TL_boolTrue();
         }
+        if (req instanceof TLRPC.TL_messages_getSavedReactionTags) {
+            return new TLRPC.TL_messages_savedReactionsTagsNotModified();
+        }
+        if (req instanceof TLRPC.TL_payments_getStarsRevenueStats) {
+            throw new IllegalStateException("ERR:CHAT_ADMIN_REQUIRED");
+        }
         if (req instanceof TLRPC.TL_messages_getArchivedStickers) {
             final TLRPC.TL_messages_archivedStickers r = new TLRPC.TL_messages_archivedStickers();
             r.count = 0;
