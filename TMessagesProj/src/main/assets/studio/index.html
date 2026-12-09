@@ -127,7 +127,8 @@ chats(){bar('Чаты',0,['＋',()=>go('chat',0)]);
 chat(id){const c=id?S.chats.find(x=>x.id==id):{title:'',about:'',username:'',broadcast:false,members:[],ava:false};
  bar(id?c.title:'Новый чат',['Чаты',back],null);mainBtn('Сохранить',`saveChat(${id})`);form={bc:c.broadcast,mem:c.members.slice()};
  let h=grp()+fld('c_title','Название',c.title)+area('c_about','Описание',c.about)+fld('c_username','Username (без @)',c.username)+(id?'':tgl('Канал (вместо группы)',false,"form.bc=this.checked"))+end()+
- grp('Участники')+(S.people.map(p=>tgl(esc(p.first+' '+p.last),c.members.includes(p.id),`togMem(${p.id},this.checked)`)).join('')||'<div class="empty">Сначала добавьте людей</div>')+end();
+ grp('Участники')+(S.people.map(p=>tgl(esc(p.first+' '+p.last),c.members.includes(p.id),`togMem(${p.id},this.checked)`)).join('')||'<div class="empty">Сначала добавьте людей</div>')+end()+
+ grp('Мои аккаунты')+((S.accounts||[]).filter(a=>!a.me).map(a=>tgl(esc(a.name),c.members.includes(a.id),`togMem(${a.id},this.checked)`)).join('')||'<div class="empty">Других аккаунтов нет</div>')+end()+(id?'':'<div class="sf">Добавленные аккаунты увидят чат у себя, а сообщения будут приходить им в этот чат.</div>');
  if(id){const ms=S.people.filter(p=>c.members.includes(p.id));
   h+=grp('Аватарка')+`<button class="act" onclick="avaUpload('c${id}')">Загрузить аватарку${c.ava?' (заменить)':''}</button>`+(c.ava?`<button class="act red" onclick="avaClear('c${id}')">Убрать аватарку</button>`:'')+end()+
   grp('Написать в чат')+(ms.length?`<label class="fld"><span>От имени</span><select id="c_who">${ms.map(p=>`<option value="${p.id}">${esc(p.first+' '+p.last)}</option>`).join('')}</select></label>`+area('c_say','Сообщение','')+`<button class="act" onclick="chatSay(${id})">Отправить</button>`:'<div class="empty">Добавьте участников и сохраните</div>')+end()+

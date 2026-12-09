@@ -2903,6 +2903,23 @@ public class ButterGramOffline {
     }
 
     private static void saveChats() {
+        saveChats(true);
+    }
+
+    private static void putGlobal(Chat c) {
+        try {
+            final JSONArray arr = new JSONArray();
+            for (Chat g : allChats()) {
+                if (g.id != c.id) arr.put(chatJson(g));
+            }
+            arr.put(chatJson(c));
+            world().edit().putString("gchats", arr.toString()).apply();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static void saveChats(boolean merge) {
         try {
             final JSONArray arr = new JSONArray();
             final ArrayList<Chat> old = allChats();
@@ -2911,7 +2928,7 @@ public class ButterGramOffline {
             }
             for (Chat c : chats) {
                 for (Chat g : old) {
-                    if (g.id == c.id) {
+                    if (merge && g.id == c.id) {
                         for (long m : g.members) {
                             if (!c.members.contains(m)) c.members.add(m);
                         }
@@ -2929,7 +2946,7 @@ public class ButterGramOffline {
         for (Chat c : chats) {
             if (c.id == id) return c;
         }
-        return null;
+        return globalChat(id);
     }
 
     private static Chat chatByUsername(String un) {
@@ -3313,9 +3330,8 @@ public class ButterGramOffline {
         }
         if (req instanceof TLRPC.TL_channels_joinChannel) {
             Chat c = chatById(channelIdOf(((TLRPC.TL_channels_joinChannel) req).channel));
-            if (c == null) {
-                c = globalChat(channelIdOf(((TLRPC.TL_channels_joinChannel) req).channel));
-                if (c == null) throw new IllegalStateException("ERR:CHANNEL_INVALID");
+            if (c == null) throw new IllegalStateException("ERR:CHANNEL_INVALID");
+            if (!sees(c, selfId())) {
                 c.members.add(selfId());
                 chats.add(c);
                 saveChats();
@@ -3331,7 +3347,12 @@ public class ButterGramOffline {
             final Chat c = chatById(cid);
             if (c != null) {
                 chats.remove(c);
-                saveChats();
+                saveChats(false);
+                if (req instanceof TLRPC.TL_channels_leaveChannel) {
+                    c.members.remove(Long.valueOf(selfId()));
+                    if (c.owner == selfId() && !c.members.isEmpty()) c.owner = c.members.remove(0);
+                    if (c.owner != selfId() && !(c.members.isEmpty() && c.owner == 0)) putGlobal(c);
+                }
                 records.removeIf(x -> x.peer == -cid);
                 save();
             }
@@ -4724,6 +4745,7 @@ public class ButterGramOffline {
                         c = createChat(in.optString("title", ""), in.optString("about", ""), in.optBoolean("broadcast", false), mem);
                         c.username = in.optString("username", "").replace("@", "");
                         saveChats();
+                        for (long mm : mem) notifyMember(account, c, mm);
                         final Rec cr = createRec(c);
                         deliver(account, cr, false);
                         return "{\"ok\":true,\"id\":" + c.id + "}";
@@ -4733,7 +4755,8 @@ public class ButterGramOffline {
                     c.username = in.optString("username", c.username).replace("@", "");
                     c.members.clear();
                     c.members.addAll(mem);
-                    saveChats();
+                    saveChats(false);
+                    for (long mm : mem) notifyMember(account, c, mm);
                     pushChat(account, c);
                     return "{\"ok\":true,\"id\":" + c.id + "}";
                 }
@@ -4751,7 +4774,7 @@ public class ButterGramOffline {
                     final Chat c = chatById(cid);
                     if (c != null) {
                         chats.remove(c);
-                        saveChats();
+                        saveChats(false);
                         records.removeIf(x -> x.peer == -cid);
                         save();
                         MessagesStorage.getInstance(account).deleteDialog(-cid, 0);
