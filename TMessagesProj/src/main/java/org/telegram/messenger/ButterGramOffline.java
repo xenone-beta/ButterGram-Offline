@@ -1355,6 +1355,28 @@ public class ButterGramOffline {
             pushUser(account, pid);
             return new TLRPC.TL_boolTrue();
         }
+        if (req instanceof TLRPC.TL_messages_getArchivedStickers) {
+            final TLRPC.TL_messages_archivedStickers r = new TLRPC.TL_messages_archivedStickers();
+            r.count = 0;
+            return r;
+        }
+        if (req instanceof TLRPC.TL_messages_getFeaturedStickers || req instanceof TLRPC.TL_messages_getFeaturedEmojiStickers) {
+            return new TLRPC.TL_messages_featuredStickersNotModified();
+        }
+        if (req instanceof TLRPC.TL_messages_getEmojiStickers) {
+            return new TLRPC.TL_messages_allStickersNotModified();
+        }
+        if (req instanceof TLRPC.TL_messages_getStickerSet) {
+            throw new IllegalStateException("ERR:STICKERSET_INVALID");
+        }
+        if (req instanceof TLRPC.TL_messages_getEmojiKeywords) {
+            final TLRPC.TL_emojiKeywordsDifference r = new TLRPC.TL_emojiKeywordsDifference();
+            r.lang_code = ((TLRPC.TL_messages_getEmojiKeywords) req).lang_code;
+            return r;
+        }
+        if (req instanceof org.telegram.tgnet.tl.TL_account.getWebBrowserSettings) {
+            return new org.telegram.tgnet.tl.TL_account.TL_webBrowserSettings();
+        }
         if (req instanceof TLRPC.TL_messages_getCustomEmojiDocuments) {
             final org.telegram.tgnet.Vector<TLRPC.Document> v = new org.telegram.tgnet.Vector<>(TLRPC.Document::TLdeserialize);
             for (Long id : ((TLRPC.TL_messages_getCustomEmojiDocuments) req).document_id) {
