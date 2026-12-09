@@ -326,6 +326,7 @@ public class ButterGramOffline {
         int f2 = 0;
         if (u.usernames != null && !u.usernames.isEmpty()) f2 |= 1;
         if (u.bot_verification_icon != 0) f2 |= (1 << 14);
+        if (u.bot_can_edit) f2 |= 2;
         u.flags2 = f2;
     }
 
@@ -338,6 +339,7 @@ public class ButterGramOffline {
         u.bot = true;
         u.bot_nochats = true;
         u.bot_info_version = 2;
+        u.bot_can_edit = true;
         u.verified = true;
         u.contact = true;
         final TLRPC.TL_userStatusOnline st = new TLRPC.TL_userStatusOnline();
@@ -385,7 +387,7 @@ public class ButterGramOffline {
         u.premium = prefs().getBoolean("premium", false);
         u.scam = prefs().getBoolean("scam", false);
         u.fake = prefs().getBoolean("fake", false);
-        u.bot_verification_icon = hasBadge ? badge : 0;
+        u.bot_verification_icon = hasBadge ? badge : verIconOf(selfId());
         u.photo = profilePhotoOf(selfId());
         u.emoji_status = emojiStatusOf();
         final String un = prefs().getString("username", "");
@@ -1034,6 +1036,10 @@ public class ButterGramOffline {
                 f.bot_verification = bv;
                 f.flags2 |= (1 << 17);
             }
+            if (f.bot_verification == null) {
+                f.bot_verification = verOf(uid);
+                if (f.bot_verification != null) f.flags2 |= (1 << 17);
+            }
             f.notify_settings = new TLRPC.TL_peerNotifySettings();
             f.settings = new TLRPC.TL_peerSettings();
             f.stargifts_count = isSelf ? myGifts.size() : 0;
@@ -1326,6 +1332,28 @@ public class ButterGramOffline {
             upd.seq = 0;
             refreshGifts(account);
             return upd;
+        }
+        if (req instanceof org.telegram.tgnet.tl.TL_bots.setCustomVerification) {
+            final org.telegram.tgnet.tl.TL_bots.setCustomVerification q = (org.telegram.tgnet.tl.TL_bots.setCustomVerification) req;
+            final long pid = toId(q.peer);
+            try {
+                final JSONObject m = verMap();
+                if (q.enabled) {
+                    final JSONObject o = new JSONObject();
+                    o.put("icon", verifierIcon());
+                    final String d = q.custom_description != null && q.custom_description.text != null ? q.custom_description.text.trim() : "";
+                    o.put("desc", d.isEmpty() ? "Verified by Gift Studio" : d);
+                    m.put(String.valueOf(pid), o);
+                } else {
+                    m.remove(String.valueOf(pid));
+                }
+                world().edit().putString("ver", m.toString()).apply();
+            } catch (Exception e) {
+                FileLog.e(e);
+            }
+            log("verification " + (q.enabled ? "set" : "removed") + " for " + pid);
+            pushUser(account, pid);
+            return new TLRPC.TL_boolTrue();
         }
         if (req instanceof TLRPC.TL_messages_getCustomEmojiDocuments) {
             final org.telegram.tgnet.Vector<TLRPC.Document> v = new org.telegram.tgnet.Vector<>(TLRPC.Document::TLdeserialize);
@@ -2135,6 +2163,57 @@ public class ButterGramOffline {
         return out;
     }
 
+    // ---------------------------------------------------------------- third-party verification
+
+    private static JSONObject verMap() {
+        try {
+            return new JSONObject(world().getString("ver", "{}"));
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
+    private static long verifierIcon() {
+        Badge b = badgeById(prefs().getLong("badge", 0));
+        if (b == null && !badges.isEmpty()) b = badges.get(0);
+        if (b == null) {
+            b = new Badge();
+            b.id = 7300000000L + world().getInt("badge_counter", 0);
+            world().edit().putInt("badge_counter", world().getInt("badge_counter", 0) + 1).apply();
+            b.title = "Gift Studio";
+            b.desc = "Verified by Gift Studio";
+            badges.add(b);
+            saveBadges();
+        }
+        return b.id;
+    }
+
+    private static long verIconOf(long peer) {
+        final JSONObject o = verMap().optJSONObject(String.valueOf(peer));
+        return o == null || badgeById(o.optLong("icon", 0)) == null ? 0 : o.optLong("icon", 0);
+    }
+
+    private static org.telegram.tgnet.tl.TL_bots.BotVerification verOf(long peer) {
+        final long icon = verIconOf(peer);
+        if (icon == 0) return null;
+        final JSONObject o = verMap().optJSONObject(String.valueOf(peer));
+        final org.telegram.tgnet.tl.TL_bots.BotVerification bv = new org.telegram.tgnet.tl.TL_bots.BotVerification();
+        bv.bot_id = BOT_ID;
+        bv.icon = icon;
+        bv.description = new TLRPC.TL_textWithEntities();
+        bv.description.text = o.optString("desc", "");
+        return bv;
+    }
+
+    private static org.telegram.tgnet.tl.TL_bots.TL_botVerifierSettings verifierSettings() {
+        final org.telegram.tgnet.tl.TL_bots.TL_botVerifierSettings vs = new org.telegram.tgnet.tl.TL_bots.TL_botVerifierSettings();
+        vs.icon = verifierIcon();
+        vs.company = "Gift Studio";
+        vs.can_modify_custom_description = true;
+        vs.flags |= 2;
+        return vs;
+    }
+
     // ---------------------------------------------------------------- stories
 
     private static final class Story {
@@ -2498,6 +2577,8 @@ public class ButterGramOffline {
         ch.flags |= 1 << 17;
         ch.admin_rights = fullRights();
         ch.flags |= 1 << 14;
+        ch.bot_verification_icon = verIconOf(-c.id);
+        if (ch.bot_verification_icon != 0) ch.flags2 |= 1 << 13;
         if (!c.username.isEmpty()) {
             ch.username = c.username;
             ch.flags |= 1 << 6;
@@ -2598,6 +2679,8 @@ public class ButterGramOffline {
         f.flags |= 1 | 2;
         f.can_view_participants = true;
         f.can_set_username = true;
+        f.bot_verification = verOf(-c.id);
+        if (f.bot_verification != null) f.flags2 |= (1 << 17);
         f.can_delete_channel = true;
         final Rec last = lastOf(-c.id);
         f.read_inbox_max_id = last == null ? 0 : last.id;
@@ -3675,7 +3758,8 @@ public class ButterGramOffline {
         mb.text = "Studio";
         mb.url = studioUrl();
         bi.menu_button = mb;
-        bi.flags = 1 | 2 | 4 | 8;
+        bi.verifier_settings = verifierSettings();
+        bi.flags = 1 | 2 | 4 | 8 | (1 << 9);
         return bi;
     }
 
@@ -4313,6 +4397,7 @@ public class ButterGramOffline {
         u.verified = p.verified;
         u.premium = p.premium;
         u.contact = true;
+        u.bot_verification_icon = verIconOf(p.id);
         u.photo = profilePhotoOf(p.id);
         u.status = new TLRPC.TL_userStatusRecently();
         fixFlags(u);
@@ -4359,6 +4444,7 @@ public class ButterGramOffline {
         u.verified = pp.getBoolean("verified", false);
         u.premium = pp.getBoolean("premium", false);
         u.contact = true;
+        u.bot_verification_icon = verIconOf(id);
         u.photo = profilePhotoOf(id);
         u.status = new TLRPC.TL_userStatusRecently();
         fixFlags(u);
