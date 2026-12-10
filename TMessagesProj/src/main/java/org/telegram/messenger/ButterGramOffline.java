@@ -793,6 +793,7 @@ public class ButterGramOffline {
 
     private static TLObject answer(int account, TLObject req) {
         load();
+        aucTick();
         final String name = req.getClass().getSimpleName();
 
         final TLObject chatRes = answerChat(account, req);
@@ -802,6 +803,10 @@ public class ButterGramOffline {
         final TLObject marketRes = answerMarket(account, req);
         if (marketRes != null) {
             return marketRes;
+        }
+        final TLObject aucRes = answerAuction(account, req);
+        if (aucRes != null) {
+            return aucRes;
         }
         final TLObject storyRes = answerStory(account, req);
         if (storyRes != null) {
@@ -1301,6 +1306,9 @@ public class ButterGramOffline {
             if (d == null) {
                 throw new IllegalStateException("ERR:STARGIFT_INVALID");
             }
+            if (d.auc) {
+                throw new IllegalStateException("ERR:STARGIFT_INVALID");
+            }
             if (d.supply > 0 && d.sold >= d.supply) {
                 throw new IllegalStateException("ERR:STARGIFT_USAGE_LIMITED");
             }
@@ -1742,6 +1750,12 @@ public class ButterGramOffline {
         long upgrade;
         int attrCounter;
         int upgraded;
+        boolean auc;
+        int aucStart;
+        int aucDur = 300;
+        int aucRounds = 3;
+        int aucPer = 2;
+        long aucMin = 50;
         final ArrayList<Attr> attrs = new ArrayList<>();
     }
 
@@ -1845,6 +1859,12 @@ public class ButterGramOffline {
                     d.upgrade = o.optLong("upgrade", 0);
                     d.attrCounter = o.optInt("attrc", 0);
                     d.upgraded = o.optInt("upgraded", 0);
+                    d.auc = o.optBoolean("auc", false);
+                    d.aucStart = o.optInt("aucs", 0);
+                    d.aucDur = o.optInt("aucd", 300);
+                    d.aucRounds = o.optInt("aucr", 3);
+                    d.aucPer = o.optInt("aucp", 2);
+                    d.aucMin = o.optLong("aucm", 50);
                     final JSONArray aa = o.optJSONArray("attrs");
                     if (aa != null) {
                         for (int k = 0; k < aa.length(); k++) {
@@ -1947,6 +1967,12 @@ public class ButterGramOffline {
                 o.put("upgrade", d.upgrade);
                 o.put("attrc", d.attrCounter);
                 o.put("upgraded", d.upgraded);
+                o.put("auc", d.auc);
+                o.put("aucs", d.aucStart);
+                o.put("aucd", d.aucDur);
+                o.put("aucr", d.aucRounds);
+                o.put("aucp", d.aucPer);
+                o.put("aucm", d.aucMin);
                 final JSONArray aa = new JSONArray();
                 for (Attr at : d.attrs) {
                     final JSONObject ao = new JSONObject();
@@ -2332,6 +2358,24 @@ public class ButterGramOffline {
         } else if ("me".equals(d.issuer)) {
             g.released_by = peer(selfId());
         }
+        if (d.auc) {
+            final Auc ax = aucLoad(d.id);
+            final int total = aucTotal(d);
+            g.auction = true;
+            g.auction_slug = aucSlug(d);
+            g.gifts_per_round = d.aucPer;
+            g.auction_start_date = d.aucStart;
+            g.limited = true;
+            g.availability_total = total;
+            g.availability_remains = Math.max(0, total - ax.issued);
+            g.sold_out = ax.ended;
+            g.first_sale_date = Math.min(now(), d.aucStart);
+            int models = 0;
+            for (Attr x : d.attrs) {
+                if (x.kind == 0) models++;
+            }
+            g.upgrade_variants = Math.max(models, 1);
+        }
         return g;
     }
 
@@ -2695,6 +2739,614 @@ public class ButterGramOffline {
             });
         }
         refreshGifts(account);
+    }
+
+
+    // ---------------------------------------------------------------- auctions
+
+    private static final class Bid {
+        long pid;
+        long amt;
+        int date;
+        long to;
+        boolean hide;
+        String msg = "";
+    }
+
+    private static final class Won {
+        long pid;
+        long to;
+        int date;
+        long amt;
+        int round;
+        int pos;
+        int num;
+        boolean hide;
+        String msg = "";
+    }
+
+    private static final class Auc {
+        int ver = 1;
+        int done;
+        boolean ended;
+        int endedAt;
+        int issued;
+        long sum;
+        int cnt;
+        final ArrayList<Bid> bids = new ArrayList<>();
+        final ArrayList<Won> won = new ArrayList<>();
+        final ArrayList<Long> returned = new ArrayList<>();
+    }
+
+    private static int aucTotal(Def d) {
+        return Math.max(1, d.aucRounds) * Math.max(1, d.aucPer);
+    }
+
+    private static int aucEndDate(Def d) {
+        return d.aucStart + d.aucRounds * d.aucDur;
+    }
+
+    private static String aucSlug(Def d) {
+        return "ag" + d.id;
+    }
+
+    private static Def aucDefBySlug(String slug) {
+        if (slug == null) return null;
+        for (Def d : defs) {
+            if (d.auc && aucSlug(d).equalsIgnoreCase(slug)) return d;
+        }
+        return null;
+    }
+
+    private static Auc aucLoad(long id) {
+        final Auc a = new Auc();
+        try {
+            final JSONObject o = new JSONObject(world().getString("auc_" + id, "{}"));
+            a.ver = o.optInt("ver", 1);
+            a.done = o.optInt("done", 0);
+            a.ended = o.optBoolean("ended", false);
+            a.endedAt = o.optInt("endedAt", 0);
+            a.issued = o.optInt("issued", 0);
+            a.sum = o.optLong("sum", 0);
+            a.cnt = o.optInt("cnt", 0);
+            final JSONArray bb = o.optJSONArray("bids");
+            if (bb != null) {
+                for (int i = 0; i < bb.length(); i++) {
+                    final JSONObject x = bb.getJSONObject(i);
+                    final Bid b = new Bid();
+                    b.pid = x.getLong("pid");
+                    b.amt = x.getLong("amt");
+                    b.date = x.optInt("date", 0);
+                    b.to = x.optLong("to", 0);
+                    b.hide = x.optBoolean("hide", false);
+                    b.msg = x.optString("msg", "");
+                    a.bids.add(b);
+                }
+            }
+            final JSONArray ww = o.optJSONArray("won");
+            if (ww != null) {
+                for (int i = 0; i < ww.length(); i++) {
+                    final JSONObject x = ww.getJSONObject(i);
+                    final Won w = new Won();
+                    w.pid = x.getLong("pid");
+                    w.to = x.optLong("to", 0);
+                    w.date = x.optInt("date", 0);
+                    w.amt = x.optLong("amt", 0);
+                    w.round = x.optInt("round", 1);
+                    w.pos = x.optInt("pos", 1);
+                    w.num = x.optInt("num", 1);
+                    w.hide = x.optBoolean("hide", false);
+                    w.msg = x.optString("msg", "");
+                    a.won.add(w);
+                }
+            }
+            final JSONArray rr = o.optJSONArray("ret");
+            if (rr != null) {
+                for (int i = 0; i < rr.length(); i++) {
+                    a.returned.add(rr.getLong(i));
+                }
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+        return a;
+    }
+
+    private static void aucSave(long id, Auc a) {
+        try {
+            final JSONObject o = new JSONObject();
+            o.put("ver", a.ver);
+            o.put("done", a.done);
+            o.put("ended", a.ended);
+            o.put("endedAt", a.endedAt);
+            o.put("issued", a.issued);
+            o.put("sum", a.sum);
+            o.put("cnt", a.cnt);
+            final JSONArray bb = new JSONArray();
+            for (Bid b : a.bids) {
+                final JSONObject x = new JSONObject();
+                x.put("pid", b.pid);
+                x.put("amt", b.amt);
+                x.put("date", b.date);
+                x.put("to", b.to);
+                x.put("hide", b.hide);
+                x.put("msg", b.msg);
+                bb.put(x);
+            }
+            o.put("bids", bb);
+            final JSONArray ww = new JSONArray();
+            for (Won w : a.won) {
+                final JSONObject x = new JSONObject();
+                x.put("pid", w.pid);
+                x.put("to", w.to);
+                x.put("date", w.date);
+                x.put("amt", w.amt);
+                x.put("round", w.round);
+                x.put("pos", w.pos);
+                x.put("num", w.num);
+                x.put("hide", w.hide);
+                x.put("msg", w.msg);
+                ww.put(x);
+            }
+            o.put("won", ww);
+            final JSONArray rr = new JSONArray();
+            for (Long p : a.returned) {
+                rr.put(p.longValue());
+            }
+            o.put("ret", rr);
+            world().edit().putString("auc_" + id, o.toString()).apply();
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    private static ArrayList<Bid> aucSorted(Auc a) {
+        final ArrayList<Bid> l = new ArrayList<>(a.bids);
+        java.util.Collections.sort(l, (x, y) -> {
+            if (x.amt != y.amt) return x.amt > y.amt ? -1 : 1;
+            return Integer.compare(x.date, y.date);
+        });
+        return l;
+    }
+
+    private static Bid aucBidOf(Auc a, long pid) {
+        for (Bid b : a.bids) {
+            if (b.pid == pid) return b;
+        }
+        return null;
+    }
+
+    private static String aucStatus(Def d) {
+        final Auc a = aucLoad(d.id);
+        final int t = now();
+        if (a.ended) {
+            return "Завершён. Выдано подарков: " + a.issued + " из " + aucTotal(d);
+        }
+        if (t < d.aucStart) {
+            return "Старт через " + Math.max(1, (d.aucStart - t + 59) / 60) + " мин";
+        }
+        return "Идёт раунд " + Math.min(d.aucRounds, a.done + 1) + " из " + d.aucRounds + " · ставок: " + a.bids.size() + " · выдано: " + a.issued + " из " + aucTotal(d);
+    }
+
+    private static TL_stars.StarGiftAuctionState aucStateOf(Def d, Auc a) {
+        if (a.ended) {
+            final TL_stars.TL_starGiftAuctionStateFinished f = new TL_stars.TL_starGiftAuctionStateFinished();
+            f.start_date = d.aucStart;
+            f.end_date = a.endedAt > 0 ? a.endedAt : aucEndDate(d);
+            f.average_price = a.cnt > 0 ? a.sum / a.cnt : 0;
+            return f;
+        }
+        final TL_stars.TL_starGiftAuctionState st = new TL_stars.TL_starGiftAuctionState();
+        st.version = a.ver;
+        st.start_date = d.aucStart;
+        st.end_date = aucEndDate(d);
+        st.min_bid_amount = d.aucMin;
+        final ArrayList<Bid> sorted = aucSorted(a);
+        for (int i = 0; i < sorted.size(); i++) {
+            final TL_stars.TL_AuctionBidLevel lv = new TL_stars.TL_AuctionBidLevel();
+            lv.pos = i + 1;
+            lv.amount = sorted.get(i).amt;
+            lv.date = sorted.get(i).date;
+            st.bid_levels.add(lv);
+            if (i < 3) st.top_bidders.add(sorted.get(i).pid);
+        }
+        final int round = Math.min(d.aucRounds, a.done + 1);
+        st.next_round_at = d.aucStart + round * d.aucDur;
+        st.last_gift_num = a.issued;
+        st.gifts_left = Math.max(0, aucTotal(d) - a.issued);
+        st.current_round = round;
+        st.total_rounds = d.aucRounds;
+        final TL_stars.TL_starGiftAuctionRound rd = new TL_stars.TL_starGiftAuctionRound();
+        rd.num = 1;
+        rd.duration = d.aucDur;
+        st.rounds.add(rd);
+        return st;
+    }
+
+    private static TL_stars.TL_StarGiftAuctionUserState aucUserState(Def d, Auc a, long pid) {
+        final TL_stars.TL_StarGiftAuctionUserState us = new TL_stars.TL_StarGiftAuctionUserState();
+        int acq = 0;
+        for (Won w : a.won) {
+            if (w.pid == pid) acq++;
+        }
+        us.acquired_count = acq;
+        final Bid b = aucBidOf(a, pid);
+        if (b != null) {
+            us.flags |= 1;
+            us.bid_amount = b.amt;
+            us.bid_date = b.date;
+            us.peer = peer(b.to == 0 ? pid : b.to);
+            us.min_bid_amount = b.amt;
+        } else if (a.returned.contains(pid)) {
+            us.returned = true;
+            us.flags |= 2;
+        }
+        return us;
+    }
+
+    private static void pushBalance(long pid, long v) {
+        final int slot = slotOf(pid);
+        if (slot < 0) return;
+        AndroidUtilities.runOnUIThread(() -> {
+            try {
+                StarsController.getInstance(slot).updateBalance(TL_stars.StarsAmount.ofStars(v));
+                StarsController.getInstance(slot).invalidateTransactions(true);
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+        });
+    }
+
+    private static void aucCredit(long pid, long amt, String title) {
+        asProfile(pid, () -> {
+            final long v = Math.max(0, prefs().getLong("stars", 100000L) + amt);
+            prefs().edit().putLong("stars", v).apply();
+            tx(0, amt, false, title, "", pid);
+            pushBalance(pid, v);
+            return 0;
+        });
+    }
+
+    private static MyGift aucNewGift(Def d, Won w) {
+        final MyGift mg = new MyGift();
+        mg.uid = 6000000000000L + (random.nextLong() & 0xffffffffL);
+        mg.def = d.id;
+        mg.num = w.num;
+        mg.from = w.pid;
+        mg.comment = w.msg == null ? "" : w.msg;
+        mg.hidden = w.hide;
+        mg.date = now();
+        mg.bd = random.nextInt(BACKDROPS.length);
+        return mg;
+    }
+
+    /** Puts a won gift (and its service message) into one local profile. */
+    private static void aucGrant(long ownerPid, Def d, MyGift mg, long peerId, boolean out, boolean addToProfile, int num) {
+        asProfile(ownerPid, () -> {
+            if (addToProfile) {
+                myGifts.add(mg);
+                saveMyGifts();
+            }
+            final Rec r = add(peerId, out, "");
+            r.mkind = "sgift";
+            r.mid = mg.uid;
+            r.mname = String.valueOf(d.id);
+            r.mmime = mg.comment == null ? "" : mg.comment;
+            r.mpath = mg.hidden ? "h" : "";
+            r.mw = num;
+            r.mh = 1;
+            save();
+            final int slot = slotOf(ownerPid);
+            if (slot >= 0) {
+                post(slot, () -> deliver(slot, r, !out), 400);
+                if (addToProfile) refreshGifts(slot);
+            }
+            return 0;
+        });
+    }
+
+    private static void aucAward(Def d, Won w) {
+        final long to = w.to == 0 ? w.pid : w.to;
+        if (isProfile(to)) {
+            aucGrant(to, d, aucNewGift(d, w), w.pid, to == w.pid, true, w.num);
+        }
+        if (to != w.pid && isProfile(w.pid)) {
+            aucGrant(w.pid, d, aucNewGift(d, w), to, true, false, w.num);
+        }
+    }
+
+    private static void aucRound(Def d, Auc a) {
+        final int round = a.done + 1;
+        final int roundEnd = d.aucStart + round * d.aucDur;
+        final ArrayList<Bid> sorted = aucSorted(a);
+        final int room = Math.max(0, aucTotal(d) - a.issued);
+        int pos = 0;
+        for (Bid b : sorted) {
+            if (pos >= d.aucPer || pos >= room) break;
+            pos++;
+            a.issued++;
+            d.sold++;
+            final Won w = new Won();
+            w.pid = b.pid;
+            w.to = b.to;
+            w.date = roundEnd;
+            w.amt = b.amt;
+            w.round = round;
+            w.pos = pos;
+            w.num = a.issued;
+            w.hide = b.hide;
+            w.msg = b.msg;
+            a.won.add(w);
+            a.sum += b.amt;
+            a.cnt++;
+            a.bids.remove(b);
+            a.returned.remove(Long.valueOf(b.pid));
+            aucAward(d, w);
+        }
+        a.done = round;
+        if (round >= d.aucRounds || a.issued >= aucTotal(d)) {
+            for (Bid b : new ArrayList<>(a.bids)) {
+                aucCredit(b.pid, b.amt, "Возврат ставки: " + d.title);
+                if (!a.returned.contains(b.pid)) a.returned.add(b.pid);
+            }
+            a.bids.clear();
+            a.ended = true;
+            a.endedAt = roundEnd;
+        }
+    }
+
+    /** Closes every round that is over. Returns true when something changed. */
+    private static boolean aucSettle(Def d) {
+        if (!d.auc) return false;
+        synchronized (ButterGramOffline.class) {
+            final Auc a = aucLoad(d.id);
+            if (a.ended) return false;
+            final int t = now();
+            boolean changed = false;
+            while (!a.ended && t >= d.aucStart + (a.done + 1) * d.aucDur) {
+                aucRound(d, a);
+                changed = true;
+            }
+            if (changed) {
+                a.ver++;
+                aucSave(d.id, a);
+                saveDefs();
+            }
+            return changed;
+        }
+    }
+
+    private static void aucPush(Def d) {
+        final Auc a = aucLoad(d.id);
+        for (int slot = 0; slot < 10; slot++) {
+            try {
+                final long pid = slotId(slot);
+                if (pid < 0 || !UserConfig.getInstance(slot).isClientActivated()) continue;
+                final TL_update.TL_updateStarGiftAuctionState us = new TL_update.TL_updateStarGiftAuctionState();
+                us.gift_id = d.id;
+                us.state = aucStateOf(d, a);
+                final TL_update.TL_updateStarGiftAuctionUserState uu = new TL_update.TL_updateStarGiftAuctionUserState();
+                uu.gift_id = d.id;
+                uu.user_state = aucUserState(d, a, pid);
+                final TLRPC.TL_updates upd = new TLRPC.TL_updates();
+                upd.updates.add(us);
+                upd.updates.add(uu);
+                upd.date = now();
+                upd.seq = 0;
+                final int s2 = slot;
+                Utilities.stageQueue.postRunnable(() -> MessagesController.getInstance(s2).processUpdates(upd, false));
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+        }
+        refreshAuctionShop();
+    }
+
+    private static void refreshAuctionShop() {
+        AndroidUtilities.runOnUIThread(() -> {
+            for (int slot = 0; slot < 10; slot++) {
+                try {
+                    if (UserConfig.getInstance(slot).isClientActivated()) {
+                        StarsController.getInstance(slot).invalidateStarGifts();
+                    }
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                }
+            }
+        });
+    }
+
+    private static long aucLastTick;
+    private static final java.util.HashSet<Long> aucTimers = new java.util.HashSet<>();
+
+    private static void aucTick() {
+        boolean any = false;
+        for (Def d : defs) {
+            if (d.auc) {
+                any = true;
+                break;
+            }
+        }
+        if (!any) return;
+        final long t = System.currentTimeMillis();
+        if (t - aucLastTick < 1000) return;
+        aucLastTick = t;
+        for (Def d : defs) {
+            if (!d.auc) continue;
+            if (aucSettle(d)) aucPush(d);
+            aucArm(d);
+        }
+    }
+
+    private static void aucArm(Def d) {
+        synchronized (aucTimers) {
+            if (aucTimers.contains(d.id)) return;
+            final Auc a = aucLoad(d.id);
+            if (a.ended) return;
+            aucTimers.add(d.id);
+            final int next = d.aucStart + (a.done + 1) * d.aucDur;
+            final long delay = Math.max(1, next - now() + 1) * 1000L;
+            final long id = d.id;
+            Utilities.stageQueue.postRunnable(() -> {
+                synchronized (aucTimers) {
+                    aucTimers.remove(id);
+                }
+                try {
+                    final Def cur = defById(id);
+                    if (cur != null && cur.auc) {
+                        if (aucSettle(cur)) aucPush(cur);
+                        aucArm(cur);
+                    }
+                } catch (Throwable e) {
+                    FileLog.e(e);
+                }
+            }, delay);
+        }
+    }
+
+    /** Returns every active bid and switches the auction off. */
+    private static void aucStop(Def d) {
+        synchronized (ButterGramOffline.class) {
+            final Auc a = aucLoad(d.id);
+            if (!a.ended) {
+                for (Bid b : a.bids) {
+                    aucCredit(b.pid, b.amt, "Возврат ставки: " + d.title);
+                }
+            }
+            world().edit().remove("auc_" + d.id).apply();
+            d.auc = false;
+            saveDefs();
+        }
+    }
+
+    private static Def aucDef(long giftId) {
+        final Def d = defById(giftId);
+        if (d == null || !d.auc) throw new IllegalStateException("ERR:GIFT_AUCTION_INVALID");
+        return d;
+    }
+
+    /** Validates a bid and returns how many Stars it costs on top of the current one. */
+    private static long aucCheckBid(Def d, Auc a, long pid, long amount) {
+        if (a.ended) throw new IllegalStateException("ERR:GIFT_AUCTION_FINISHED");
+        if (now() < d.aucStart) throw new IllegalStateException("ERR:GIFT_AUCTION_NOT_STARTED");
+        if (amount < d.aucMin) throw new IllegalStateException("ERR:BID_AMOUNT_TOO_SMALL");
+        final Bid cur = aucBidOf(a, pid);
+        if (cur != null && amount <= cur.amt) throw new IllegalStateException("ERR:BID_AMOUNT_TOO_SMALL");
+        return cur == null ? amount : amount - cur.amt;
+    }
+
+    private static TLObject answerAuction(int account, TLObject req) {
+        if (req instanceof org.telegram.tgnet.tl.TL_payments.TL_getStarGiftAuctionState) {
+            final org.telegram.tgnet.tl.TL_payments.TL_getStarGiftAuctionState q = (org.telegram.tgnet.tl.TL_payments.TL_getStarGiftAuctionState) req;
+            Def d = null;
+            if (q.auction instanceof TL_stars.TL_inputStarGiftAuction) {
+                d = defById(((TL_stars.TL_inputStarGiftAuction) q.auction).gift_id);
+            } else if (q.auction instanceof TL_stars.TL_inputStarGiftAuctionSlug) {
+                d = aucDefBySlug(((TL_stars.TL_inputStarGiftAuctionSlug) q.auction).slug);
+            }
+            if (d == null || !d.auc) throw new IllegalStateException("ERR:GIFT_AUCTION_INVALID");
+            if (aucSettle(d)) aucPush(d);
+            final Auc a = aucLoad(d.id);
+            final org.telegram.tgnet.tl.TL_payments.TL_StarGiftAuctionState res = new org.telegram.tgnet.tl.TL_payments.TL_StarGiftAuctionState();
+            res.gift = starGiftOf(account, d);
+            res.state = aucStateOf(d, a);
+            res.user_state = aucUserState(d, a, selfId());
+            res.timeout = 3;
+            res.users = new ArrayList<>();
+            res.chats = new ArrayList<>();
+            addUsers(res.users, account);
+            return res;
+        }
+        if (req instanceof org.telegram.tgnet.tl.TL_payments.TL_getStarGiftActiveAuctions) {
+            final org.telegram.tgnet.tl.TL_payments.TL_starGiftActiveAuctions res = new org.telegram.tgnet.tl.TL_payments.TL_starGiftActiveAuctions();
+            for (Def d : defs) {
+                if (!d.auc) continue;
+                if (aucSettle(d)) aucPush(d);
+                final Auc a = aucLoad(d.id);
+                if (a.ended || aucBidOf(a, selfId()) == null) continue;
+                final TL_stars.TL_StarGiftActiveAuctionState as = new TL_stars.TL_StarGiftActiveAuctionState();
+                as.gift = starGiftOf(account, d);
+                as.state = aucStateOf(d, a);
+                as.user_state = aucUserState(d, a, selfId());
+                res.auctions.add(as);
+            }
+            addUsers(res.users, account);
+            return res;
+        }
+        if (req instanceof org.telegram.tgnet.tl.TL_payments.TL_getStarGiftAuctionAcquiredGifts) {
+            final Def d = aucDef(((org.telegram.tgnet.tl.TL_payments.TL_getStarGiftAuctionAcquiredGifts) req).gift_id);
+            final Auc a = aucLoad(d.id);
+            final org.telegram.tgnet.tl.TL_payments.TL_StarGiftAuctionAcquiredGifts res = new org.telegram.tgnet.tl.TL_payments.TL_StarGiftAuctionAcquiredGifts();
+            for (Won w : a.won) {
+                if (w.pid != selfId()) continue;
+                final TL_stars.TL_StarGiftAuctionAcquiredGift g = new TL_stars.TL_StarGiftAuctionAcquiredGift();
+                g.peer = peer(w.to == 0 ? w.pid : w.to);
+                g.date = w.date;
+                g.bid_amount = w.amt;
+                g.round = w.round;
+                g.pos = w.pos;
+                g.gift_num = w.num;
+                g.flags |= 4;
+                g.name_hidden = w.hide;
+                if (w.hide) g.flags |= 1;
+                if (w.msg != null && !w.msg.isEmpty()) {
+                    g.message = new TLRPC.TL_textWithEntities();
+                    g.message.text = w.msg;
+                    g.flags |= 2;
+                }
+                res.gifts.add(g);
+            }
+            addUsers(res.users, account);
+            return res;
+        }
+        if (req instanceof TLRPC.TL_payments_getPaymentForm && ((TLRPC.TL_payments_getPaymentForm) req).invoice instanceof TLRPC.TL_inputInvoiceStarGiftAuctionBid) {
+            final TLRPC.TL_inputInvoiceStarGiftAuctionBid bi = (TLRPC.TL_inputInvoiceStarGiftAuctionBid) ((TLRPC.TL_payments_getPaymentForm) req).invoice;
+            final Def d = aucDef(bi.gift_id);
+            if (aucSettle(d)) aucPush(d);
+            final long delta = aucCheckBid(d, aucLoad(d.id), selfId(), bi.bid_amount);
+            final TLRPC.TL_payments_paymentFormStarGift form = new TLRPC.TL_payments_paymentFormStarGift();
+            form.form_id = 4000000000L + random.nextInt(1000000000);
+            form.invoice = new TLRPC.TL_invoice();
+            form.invoice.currency = "XTR";
+            final TLRPC.TL_labeledPrice lp = new TLRPC.TL_labeledPrice();
+            lp.label = d.title;
+            lp.amount = delta;
+            form.invoice.prices.add(lp);
+            return form;
+        }
+        if (req instanceof TL_stars.TL_payments_sendStarsForm && ((TL_stars.TL_payments_sendStarsForm) req).invoice instanceof TLRPC.TL_inputInvoiceStarGiftAuctionBid) {
+            final TLRPC.TL_inputInvoiceStarGiftAuctionBid bi = (TLRPC.TL_inputInvoiceStarGiftAuctionBid) ((TL_stars.TL_payments_sendStarsForm) req).invoice;
+            final Def d = aucDef(bi.gift_id);
+            if (aucSettle(d)) aucPush(d);
+            synchronized (ButterGramOffline.class) {
+                final Auc a = aucLoad(d.id);
+                final long me = selfId();
+                final long delta = aucCheckBid(d, a, me, bi.bid_amount);
+                final long bal = prefs().getLong("stars", 100000L);
+                if (bal < delta) throw new IllegalStateException("ERR:BALANCE_TOO_LOW");
+                setStars(account, bal - delta);
+                tx(account, -delta, false, "Ставка на аукционе: " + d.title, "", me);
+                Bid b = aucBidOf(a, me);
+                if (b == null) {
+                    b = new Bid();
+                    b.pid = me;
+                    b.to = bi.peer == null || isSelfPeer(bi.peer) ? me : toId(bi.peer);
+                    b.hide = bi.hide_name;
+                    b.msg = bi.message != null && bi.message.text != null ? bi.message.text : "";
+                    a.bids.add(b);
+                }
+                b.amt = bi.bid_amount;
+                b.date = now();
+                a.returned.remove(Long.valueOf(me));
+                a.ver++;
+                aucSave(d.id, a);
+            }
+            aucPush(d);
+            final TLRPC.TL_payments_paymentResult pr = new TLRPC.TL_payments_paymentResult();
+            pr.updates = new TLRPC.TL_updates();
+            return pr;
+        }
+        return null;
     }
 
     private static TLObject answerMarket(int account, TLObject req) {
@@ -4403,6 +5055,17 @@ public class ButterGramOffline {
             j.put("issuer", d.issuer);
             j.put("glyph", d.glyph);
             j.put("upgrade", d.upgrade);
+            if (d.auc) {
+                final JSONObject au = new JSONObject();
+                au.put("on", true);
+                au.put("start", d.aucStart);
+                au.put("dur", d.aucDur);
+                au.put("rounds", d.aucRounds);
+                au.put("per", d.aucPer);
+                au.put("min", d.aucMin);
+                au.put("status", aucStatus(d));
+                j.put("auc", au);
+            }
             final JSONArray aj = new JSONArray();
             for (Attr at : d.attrs) {
                 final JSONObject ao = new JSONObject();
@@ -4780,6 +5443,34 @@ public class ButterGramOffline {
                     }
                     saveDefs();
                     refreshGifts(account);
+                    return "{\"ok\":true}";
+                }
+                case "/api/auction/start": {
+                    final Def d = defById(in.getLong("id"));
+                    if (d == null) return "{\"ok\":false,\"error\":\"no gift\"}";
+                    if (d.auc) aucStop(d);
+                    d.auc = true;
+                    d.aucStart = now() + (int) Math.round(Math.max(0, in.optDouble("start", 0)) * 60);
+                    d.aucDur = Math.max(10, (int) Math.round(in.optDouble("dur", 5) * 60));
+                    d.aucRounds = Math.max(1, Math.min(50, in.optInt("rounds", 3)));
+                    d.aucPer = Math.max(1, Math.min(50, in.optInt("per", 2)));
+                    d.aucMin = Math.max(1, in.optLong("min", 50));
+                    d.supply = aucTotal(d);
+                    final Auc fresh = new Auc();
+                    fresh.ver = now();
+                    aucSave(d.id, fresh);
+                    saveDefs();
+                    aucPush(d);
+                    aucArm(d);
+                    refreshShop(account);
+                    return "{\"ok\":true}";
+                }
+                case "/api/auction/stop": {
+                    final Def d = defById(in.getLong("id"));
+                    if (d == null) return "{\"ok\":false,\"error\":\"no gift\"}";
+                    aucStop(d);
+                    refreshShop(account);
+                    refreshAuctionShop();
                     return "{\"ok\":true}";
                 }
                 case "/api/attr/rarity": {
@@ -5338,6 +6029,10 @@ public class ButterGramOffline {
                 a.flags |= (1 << 1);
             }
             a.upgraded = upgradedOld;
+            if (r.mh == 1) {
+                a.auction_acquired = true;
+                a.gift_num = r.mw;
+            }
             if (d.upgrade > 0 && !upgradedOld) {
                 a.can_upgrade = true;
                 a.upgrade_stars = d.upgrade;
