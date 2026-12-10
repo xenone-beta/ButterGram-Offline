@@ -1806,6 +1806,8 @@ public class ButterGramOffline {
         int pin;
         long resell;
         long resellTon;
+        int aucNum;
+        long paid;
     }
 
     private static final class Badge {
@@ -1965,6 +1967,8 @@ public class ButterGramOffline {
                 m.pin = o.optInt("pin", 0);
                 m.resell = o.optLong("resell", 0);
                 m.resellTon = o.optLong("resellTon", 0);
+                m.aucNum = o.optInt("aucNum", 0);
+                m.paid = o.optLong("paid", 0);
                 myGifts.add(m);
             }
         } catch (Exception e) {
@@ -2038,6 +2042,8 @@ public class ButterGramOffline {
                 o.put("pin", m.pin);
                 o.put("resell", m.resell);
                 o.put("resellTon", m.resellTon);
+                o.put("aucNum", m.aucNum);
+                o.put("paid", m.paid);
                 arr.put(o);
             }
             prefs().edit().putString("mygifts", arr.toString()).apply();
@@ -2721,8 +2727,14 @@ public class ButterGramOffline {
             if (m.unique) {
                 s.gift = uniqueOf(account, d, m);
                 s.gift_num = m.num;
+                s.flags |= 1 << 19;
             } else {
                 s.gift = starGiftOf(account, d);
+                if (m.aucNum > 0) {
+                    s.gift_num = m.aucNum;
+                    s.flags |= 1 << 19;
+                    if (m.paid > 0) ((TL_stars.TL_starGift) s.gift).stars = m.paid;
+                }
                 s.convert_stars = Math.max(1, d.price * 8 / 10);
                 s.flags |= 16;
                 if (d.upgrade > 0) {
@@ -3280,6 +3292,8 @@ public class ButterGramOffline {
         mg.uid = 6000000000000L + (random.nextLong() & 0xffffffffL);
         mg.def = d.id;
         mg.num = w.num;
+        mg.aucNum = w.num;
+        mg.paid = w.amt;
         mg.from = w.pid;
         mg.comment = w.msg == null ? "" : w.msg;
         mg.hidden = w.hide;
@@ -6355,6 +6369,10 @@ public class ButterGramOffline {
         } else {
             final TLRPC.TL_messageActionStarGift a = new TLRPC.TL_messageActionStarGift();
             a.gift = starGiftOf(acc(), d);
+            if (r.mh == 1) {
+                final MyGift pm = myGiftByUid(r.mid);
+                if (pm != null && pm.paid > 0) ((TL_stars.TL_starGift) a.gift).stars = pm.paid;
+            }
             a.saved = true;
             a.from_id = peer(fromId);
             a.convert_stars = Math.max(1, d.price * 8 / 10);
