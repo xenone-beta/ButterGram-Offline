@@ -542,7 +542,35 @@ public class ButterGramOffline {
             log("media build failed: " + t);
             FileLog.e(t);
         }
+        addLinkEntities(m);
         return m;
+    }
+
+    private static final java.util.regex.Pattern LINK_RE = java.util.regex.Pattern.compile(
+            "(?i)(?:(?:https?://)?(?:www\\.)?(?:t|telegram)\\.(?:me|dog)/[A-Za-z0-9_@./?=&%+#~:\\-]+)|(?:https?://[^\\s<>\"]+)|(?<![A-Za-z0-9_@])@[A-Za-z][A-Za-z0-9_]{2,31}");
+
+    private static void addLinkEntities(TLRPC.TL_message m) {
+        final String t = m.message;
+        if (t == null || t.isEmpty() || !m.entities.isEmpty()) return;
+        final java.util.regex.Matcher x = LINK_RE.matcher(t);
+        while (x.find()) {
+            final int st = x.start();
+            int en = x.end();
+            while (en > st + 1 && ".,;:!?)]}\"'".indexOf(t.charAt(en - 1)) >= 0) en--;
+            if (en - st < 3) continue;
+            if (t.charAt(st) == '@') {
+                final TLRPC.TL_messageEntityMention me = new TLRPC.TL_messageEntityMention();
+                me.offset = st;
+                me.length = en - st;
+                m.entities.add(me);
+            } else {
+                final TLRPC.TL_messageEntityUrl ue = new TLRPC.TL_messageEntityUrl();
+                ue.offset = st;
+                ue.length = en - st;
+                m.entities.add(ue);
+            }
+        }
+        if (!m.entities.isEmpty()) m.flags |= 128;
     }
 
     private static void copyFile(File src, File dst) throws java.io.IOException {
@@ -1587,7 +1615,7 @@ public class ButterGramOffline {
                     final TL_stars.TL_starGiftUnique wg = uniqueOf(account, wd, wm);
                     o.put("k", "col");
                     o.put("cid", cid);
-                    o.put("title", wg.title);
+                    o.put("title", wg.title + " #" + wg.num);
                     o.put("slug", wg.slug);
                     o.put("until", ((TLRPC.TL_inputEmojiStatusCollectible) es).until);
                     for (TL_stars.StarGiftAttribute at : wg.attributes) {
@@ -2078,7 +2106,16 @@ public class ButterGramOffline {
                             sc.compress(android.os.Build.VERSION.SDK_INT >= 30 ? Bitmap.CompressFormat.WEBP_LOSSLESS : Bitmap.CompressFormat.WEBP, 100, os);
                         }
                     } else {
-                        try (FileInputStream in = new FileInputStream(src); FileOutputStream os = new FileOutputStream(out)) {
+                        boolean gz = !isTgs;
+                        if (isTgs) {
+                            try (FileInputStream pin = new FileInputStream(src)) {
+                                final int b0 = pin.read();
+                                final int b1 = pin.read();
+                                gz = b0 == 0x1f && b1 == 0x8b;
+                            }
+                        }
+                        try (FileInputStream in = new FileInputStream(src); FileOutputStream fos = new FileOutputStream(out);
+                             java.io.OutputStream os = gz ? fos : new java.util.zip.GZIPOutputStream(fos)) {
                             final byte[] buf = new byte[16384];
                             int n;
                             while ((n = in.read(buf)) > 0) {
@@ -2632,8 +2669,9 @@ public class ButterGramOffline {
     }
 
     private static void moveGift(int account, Found f, long buyer) {
+        final long moveUid = f.m.uid;
         asProfile(f.owner, () -> {
-            myGifts.remove(f.m);
+            myGifts.removeIf(x -> x.uid == moveUid);
             saveMyGifts();
             return 0;
         });
@@ -4710,6 +4748,36 @@ public class ButterGramOffline {
                     a.text = colorOf(in.optString("text", "#ffffff"));
                     a.rarity = Math.max(0, Math.min(1000, in.optInt("rarity", 0)));
                     d.attrs.add(a);
+                    saveDefs();
+                    refreshGifts(account);
+                    return "{\"ok\":true}";
+                }
+                case "/api/attr/libpattern": {
+                    final Def d = defById(in.getLong("id"));
+                    if (d == null) return "{\"ok\":false,\"error\":\"no gift\"}";
+                    final String[] keys = in.optString("key", "").equals("all") ? new String[]{"crab", "pig", "cow", "hamster", "peacock"} : new String[]{in.optString("key", "")};
+                    for (String key : keys) {
+                        if (!key.matches("[a-z]+")) continue;
+                        final String title = Character.toUpperCase(key.charAt(0)) + key.substring(1);
+                        boolean have = false;
+                        for (Attr x : d.attrs) {
+                            if (x.kind == 1 && title.equals(x.name)) have = true;
+                        }
+                        if (have) continue;
+                        final Attr a = new Attr();
+                        a.id = d.attrCounter++;
+                        a.kind = 1;
+                        a.name = title;
+                        final File of = new File(dir(), "attr_" + d.id + "_" + a.id + ".tgs");
+                        try (java.io.InputStream is = ApplicationLoader.applicationContext.getAssets().open("studio/patterns/" + key + ".tgs");
+                             FileOutputStream os = new FileOutputStream(of)) {
+                            final byte[] buf = new byte[16384];
+                            int n;
+                            while ((n = is.read(buf)) > 0) os.write(buf, 0, n);
+                        }
+                        a.file = of.getAbsolutePath();
+                        d.attrs.add(a);
+                    }
                     saveDefs();
                     refreshGifts(account);
                     return "{\"ok\":true}";
