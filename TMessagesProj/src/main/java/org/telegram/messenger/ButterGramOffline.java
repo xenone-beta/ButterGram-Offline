@@ -1503,7 +1503,16 @@ public class ButterGramOffline {
         if (req instanceof TLRPC.TL_messages_getCustomEmojiDocuments) {
             final org.telegram.tgnet.Vector<TLRPC.Document> v = new org.telegram.tgnet.Vector<>(TLRPC.Document::TLdeserialize);
             for (Long id : ((TLRPC.TL_messages_getCustomEmojiDocuments) req).document_id) {
-                v.objects.add(emojiDoc(account, id));
+                final TLRPC.Document ed = emojiDoc(account, id);
+                v.objects.add(ed);
+                boolean known = false;
+                for (Def kd : defs) {
+                    if (kd.id == id || patternId(kd) == id) known = true;
+                    for (Attr ka : kd.attrs) {
+                        if (ka.kind < 2 && attrDocId(kd, ka) == id) known = true;
+                    }
+                }
+                log("emojiDoc " + id + (known ? " ok " : " UNKNOWN ") + (ed == null ? "null" : ed.mime_type));
             }
             return v;
         }
@@ -1654,6 +1663,7 @@ public class ButterGramOffline {
                         }
                     }
                     prefs().edit().putString("emoji_status", o.toString()).apply();
+                    log("wear " + o.toString());
                 } else if (es instanceof TLRPC.TL_emojiStatus) {
                     o.put("k", "doc");
                     o.put("doc", ((TLRPC.TL_emojiStatus) es).document_id);
