@@ -550,8 +550,14 @@ public class ButterGramOffline {
             "(?i)(?:(?:https?://)?(?:www\\.)?(?:t|telegram)\\.(?:me|dog)/[A-Za-z0-9_@./?=&%+#~:\\-]+)|(?:https?://[^\\s<>\"]+)|(?<![A-Za-z0-9_@])@[A-Za-z][A-Za-z0-9_]{2,31}");
 
     private static void addLinkEntities(TLRPC.TL_message m) {
-        final String t = m.message;
-        if (t == null || t.isEmpty() || !m.entities.isEmpty()) return;
+        if (m.message == null || m.message.isEmpty() || !m.entities.isEmpty()) return;
+        m.entities.addAll(linkEntities(m.message));
+        if (!m.entities.isEmpty()) m.flags |= 128;
+    }
+
+    private static java.util.ArrayList<TLRPC.MessageEntity> linkEntities(String t) {
+        final java.util.ArrayList<TLRPC.MessageEntity> out = new java.util.ArrayList<>();
+        if (t == null || t.isEmpty()) return out;
         final java.util.regex.Matcher x = LINK_RE.matcher(t);
         while (x.find()) {
             final int st = x.start();
@@ -562,15 +568,15 @@ public class ButterGramOffline {
                 final TLRPC.TL_messageEntityMention me = new TLRPC.TL_messageEntityMention();
                 me.offset = st;
                 me.length = en - st;
-                m.entities.add(me);
+                out.add(me);
             } else {
                 final TLRPC.TL_messageEntityUrl ue = new TLRPC.TL_messageEntityUrl();
                 ue.offset = st;
                 ue.length = en - st;
-                m.entities.add(ue);
+                out.add(ue);
             }
         }
-        if (!m.entities.isEmpty()) m.flags |= 128;
+        return out;
     }
 
     private static void copyFile(File src, File dst) throws java.io.IOException {
@@ -1016,6 +1022,11 @@ public class ButterGramOffline {
             r.pts = MessagesStorage.getInstance(account).getLastPtsValue() + 1;
             r.pts_count = 1;
             r.date = mine.date;
+            final java.util.ArrayList<TLRPC.MessageEntity> le = linkEntities(mine.text);
+            if (!le.isEmpty()) {
+                r.entities = le;
+                r.flags |= 128;
+            }
             if (to == BOT_ID) {
                 handleCommand(account, mine.text);
             } else if (to == FATHER_ID) {
@@ -1188,6 +1199,7 @@ public class ButterGramOffline {
             final TL_stars.TL_starGifts r = new TL_stars.TL_starGifts();
             r.hash = now();
             for (Def d : defs) {
+                if (!canBuy(d)) continue;
                 r.gifts.add(starGiftOf(account, d));
             }
             r.users.add(bot());
@@ -1202,10 +1214,12 @@ public class ButterGramOffline {
                 final TLRPC.TL_payments_paymentFormStarGift rf = new TLRPC.TL_payments_paymentFormStarGift();
                 rf.form_id = 4000000000L + random.nextInt(1000000000);
                 rf.invoice = new TLRPC.TL_invoice();
-                rf.invoice.currency = "XTR";
+                final MyGift lm = rl.get(0).m;
+                final boolean wantTon = lm.resellTon > 0 || ((TLRPC.TL_inputInvoiceStarGiftResale) inv).ton;
+                rf.invoice.currency = wantTon ? "TON" : "XTR";
                 final TLRPC.TL_labeledPrice rlp = new TLRPC.TL_labeledPrice();
                 rlp.label = rl.get(0).d.title;
-                rlp.amount = rl.get(0).m.resell;
+                rlp.amount = wantTon ? (lm.resellTon > 0 ? lm.resellTon : lm.resell * 5_000_000L) : lm.resell;
                 rf.invoice.prices.add(rlp);
                 return rf;
             }
@@ -1240,7 +1254,7 @@ public class ButterGramOffline {
                 return null;
             }
             final Def d = defById(((TLRPC.TL_inputInvoiceStarGift) inv).gift_id);
-            if (d == null) {
+            if (d == null || !canBuy(d)) {
                 throw new IllegalStateException("ERR:STARGIFT_INVALID");
             }
             final TLRPC.TL_payments_paymentFormStarGift form = new TLRPC.TL_payments_paymentFormStarGift();
@@ -1261,13 +1275,15 @@ public class ButterGramOffline {
                 if (rl.isEmpty()) throw new IllegalStateException("ERR:STARGIFT_SLUG_INVALID");
                 final Found rf = rl.get(0);
                 if (rf.owner == selfId()) throw new IllegalStateException("ERR:STARGIFT_OWNER_INVALID");
-                final long price = rf.m.resell;
-                final long bal = prefs().getLong("stars", 100000L);
+                final boolean payTon = rf.m.resellTon > 0 || ri.ton;
+                final long price = payTon ? (rf.m.resellTon > 0 ? rf.m.resellTon : rf.m.resell * 5_000_000L) : rf.m.resell;
+                final String pk = payTon ? "gram" : "stars";
+                final long bal = prefs().getLong(pk, payTon ? 5000000000L : 100000L);
                 if (bal < price) throw new IllegalStateException("ERR:BALANCE_TOO_LOW");
-                setStars(account, bal - price);
-                tx(account, -price, false, "Покупка подарка " + rf.d.title, "", rf.owner);
+                if (payTon) setGram(account, bal - price); else setStars(account, bal - price);
+                tx(account, -price, payTon, "Покупка подарка " + rf.d.title, "", rf.owner);
                 asProfile(rf.owner, () -> {
-                    prefs().edit().putLong("stars", prefs().getLong("stars", 100000L) + price).apply();
+                    prefs().edit().putLong(pk, prefs().getLong(pk, payTon ? 5000000000L : 100000L) + price).apply();
                     return 0;
                 });
                 final long buyer = ri.to_id == null || isSelfPeer(ri.to_id) ? selfId() : toId(ri.to_id);
@@ -1306,7 +1322,7 @@ public class ButterGramOffline {
             if (d == null) {
                 throw new IllegalStateException("ERR:STARGIFT_INVALID");
             }
-            if (d.auc) {
+            if (d.auc || !canBuy(d)) {
                 throw new IllegalStateException("ERR:STARGIFT_INVALID");
             }
             if (d.supply > 0 && d.sold >= d.supply) {
@@ -1415,7 +1431,7 @@ public class ButterGramOffline {
             m.num = d.upgraded;
             saveDefs();
             saveMyGifts();
-            final Rec r = add(orig == null ? selfId() : orig.peer, orig == null || orig.out, "");
+            final Rec r = add(orig == null ? selfId() : orig.peer, true, "");
             r.mkind = "ugift";
             r.mid = m.uid;
             r.mname = String.valueOf(d.id);
@@ -1681,7 +1697,8 @@ public class ButterGramOffline {
             final boolean gself = isSelfPeer(((TL_stars.getSavedStarGifts) req).peer);
             if (gself || isOtherProfile(gpid)) {
                 final TL_stars.getSavedStarGifts gq = (TL_stars.getSavedStarGifts) req;
-                final ArrayList<TL_stars.SavedStarGift> glist = gself ? savedGifts(account) : asProfile(gpid, () -> savedGifts(account));
+                final int gcid = gq.collection_id;
+                final ArrayList<TL_stars.SavedStarGift> glist = gself ? savedGiftsIn(account, gcid) : asProfile(gpid, () -> savedGiftsIn(account, gcid));
                 for (TL_stars.SavedStarGift sg : glist) {
                     if (!gself && sg.unsaved) continue;
                     final boolean uq = sg.gift instanceof TL_stars.TL_starGiftUnique;
@@ -1756,6 +1773,7 @@ public class ButterGramOffline {
         int aucRounds = 3;
         int aucPer = 2;
         long aucMin = 50;
+        String wl = "";
         final ArrayList<Attr> attrs = new ArrayList<>();
     }
 
@@ -1787,6 +1805,7 @@ public class ButterGramOffline {
         boolean keep;
         int pin;
         long resell;
+        long resellTon;
     }
 
     private static final class Badge {
@@ -1865,6 +1884,7 @@ public class ButterGramOffline {
                     d.aucRounds = o.optInt("aucr", 3);
                     d.aucPer = o.optInt("aucp", 2);
                     d.aucMin = o.optLong("aucm", 50);
+                    d.wl = o.optString("wl", "");
                     final JSONArray aa = o.optJSONArray("attrs");
                     if (aa != null) {
                         for (int k = 0; k < aa.length(); k++) {
@@ -1944,6 +1964,7 @@ public class ButterGramOffline {
                 m.keep = o.optBoolean("keep", false);
                 m.pin = o.optInt("pin", 0);
                 m.resell = o.optLong("resell", 0);
+                m.resellTon = o.optLong("resellTon", 0);
                 myGifts.add(m);
             }
         } catch (Exception e) {
@@ -1973,6 +1994,7 @@ public class ButterGramOffline {
                 o.put("aucr", d.aucRounds);
                 o.put("aucp", d.aucPer);
                 o.put("aucm", d.aucMin);
+                o.put("wl", d.wl);
                 final JSONArray aa = new JSONArray();
                 for (Attr at : d.attrs) {
                     final JSONObject ao = new JSONObject();
@@ -2015,6 +2037,7 @@ public class ButterGramOffline {
                 o.put("keep", m.keep);
                 o.put("pin", m.pin);
                 o.put("resell", m.resell);
+                o.put("resellTon", m.resellTon);
                 arr.put(o);
             }
             prefs().edit().putString("mygifts", arr.toString()).apply();
@@ -2039,6 +2062,210 @@ public class ButterGramOffline {
         } catch (Exception e) {
             FileLog.e(e);
         }
+    }
+
+    // ---------------------------------------------------------------- gift collections
+
+    private static JSONArray collsLoad() {
+        try {
+            return new JSONArray(prefs().getString("colls", "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    private static void collsSave(JSONArray a) {
+        prefs().edit().putString("colls", a.toString()).apply();
+    }
+
+    private static JSONObject collFind(JSONArray a, int id) {
+        for (int i = 0; i < a.length(); i++) {
+            final JSONObject o = a.optJSONObject(i);
+            if (o != null && o.optInt("id") == id) return o;
+        }
+        return null;
+    }
+
+    private static ArrayList<Long> collGifts(JSONObject o) {
+        final ArrayList<Long> out = new ArrayList<>();
+        final JSONArray g = o.optJSONArray("g");
+        if (g == null) return out;
+        for (int i = 0; i < g.length(); i++) {
+            final long uid = g.optLong(i);
+            if (myGiftByUid(uid) != null && !out.contains(uid)) out.add(uid);
+        }
+        return out;
+    }
+
+    private static void collPut(JSONObject o, ArrayList<Long> uids) {
+        try {
+            final JSONArray g = new JSONArray();
+            for (long u : uids) g.put(u);
+            o.put("g", g);
+            o.put("h", (o.optString("t").hashCode() * 31L + uids.hashCode() + now()) & 0x7fffffffffffL);
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static TL_stars.TL_starGiftCollection collOf(int account, JSONObject o) {
+        final TL_stars.TL_starGiftCollection c = new TL_stars.TL_starGiftCollection();
+        c.collection_id = o.optInt("id");
+        c.title = o.optString("t", "");
+        final ArrayList<Long> g = collGifts(o);
+        c.gifts_count = g.size();
+        c.hash = o.optLong("h", 1);
+        if (!g.isEmpty()) {
+            final MyGift m = myGiftByUid(g.get(0));
+            final Def d = m == null ? null : defById(m.def);
+            if (d != null) {
+                c.icon = makeDoc(account, d.id, d.glyph, false, d.file);
+                c.flags |= 1;
+            }
+        }
+        return c;
+    }
+
+    private static TL_stars.TL_starGiftCollections collsList(int account) {
+        final TL_stars.TL_starGiftCollections r = new TL_stars.TL_starGiftCollections();
+        final JSONArray a = collsLoad();
+        for (int i = 0; i < a.length(); i++) {
+            final JSONObject o = a.optJSONObject(i);
+            if (o != null) r.collections.add(collOf(account, o));
+        }
+        return r;
+    }
+
+    private static ArrayList<TL_stars.SavedStarGift> savedGiftsIn(int account, int cid) {
+        final ArrayList<TL_stars.SavedStarGift> all = savedGifts(account);
+        if (cid == 0) return all;
+        final JSONObject o = collFind(collsLoad(), cid);
+        final ArrayList<TL_stars.SavedStarGift> out = new ArrayList<>();
+        if (o == null) return out;
+        for (long uid : collGifts(o)) {
+            for (TL_stars.SavedStarGift sg : all) {
+                if (sg.saved_id == uid) out.add(sg);
+            }
+        }
+        return out;
+    }
+
+    private static ArrayList<Long> uidsOf(ArrayList<TL_stars.InputSavedStarGift> in) {
+        final ArrayList<Long> out = new ArrayList<>();
+        for (TL_stars.InputSavedStarGift x : in) {
+            final MyGift m = giftByInput(x);
+            if (m != null && !out.contains(m.uid)) out.add(m.uid);
+        }
+        return out;
+    }
+
+    private static TLObject answerCollections(int account, TLObject req) {
+        try {
+            if (req instanceof TL_stars.getStarGiftCollections) {
+                final TLRPC.InputPeer pe = ((TL_stars.getStarGiftCollections) req).peer;
+                if (isSelfPeer(pe)) return collsList(account);
+                final long pid = toId(pe);
+                if (isOtherProfile(pid)) return asProfile(pid, () -> collsList(account));
+                return new TL_stars.TL_starGiftCollections();
+            }
+            if (req instanceof TL_stars.createStarGiftCollection) {
+                final TL_stars.createStarGiftCollection q = (TL_stars.createStarGiftCollection) req;
+                final JSONArray a = collsLoad();
+                final int id = prefs().getInt("colls_n", 0) + 1;
+                prefs().edit().putInt("colls_n", id).apply();
+                final JSONObject o = new JSONObject();
+                o.put("id", id);
+                o.put("t", q.title == null ? "" : q.title);
+                collPut(o, uidsOf(q.stargift));
+                a.put(o);
+                collsSave(a);
+                return collOf(account, o);
+            }
+            if (req instanceof TL_stars.updateStarGiftCollection) {
+                final TL_stars.updateStarGiftCollection q = (TL_stars.updateStarGiftCollection) req;
+                final JSONArray a = collsLoad();
+                final JSONObject o = collFind(a, q.collection_id);
+                if (o == null) throw new IllegalStateException("ERR:COLLECTION_ID_INVALID");
+                ArrayList<Long> g = collGifts(o);
+                if ((q.flags & 1) != 0) o.put("t", q.title == null ? "" : q.title);
+                if ((q.flags & 2) != 0) g.removeAll(uidsOf(q.delete_stargift));
+                if ((q.flags & 4) != 0) {
+                    final ArrayList<Long> add = uidsOf(q.add_stargift);
+                    g.removeAll(add);
+                    g.addAll(0, add);
+                }
+                if ((q.flags & 8) != 0) {
+                    final ArrayList<Long> ord = uidsOf(q.order);
+                    for (long u : g) {
+                        if (!ord.contains(u)) ord.add(u);
+                    }
+                    g = ord;
+                }
+                collPut(o, g);
+                collsSave(a);
+                return collOf(account, o);
+            }
+            if (req instanceof TL_stars.deleteStarGiftCollection) {
+                final JSONArray a = collsLoad();
+                final JSONArray n = new JSONArray();
+                final int id = ((TL_stars.deleteStarGiftCollection) req).collection_id;
+                for (int i = 0; i < a.length(); i++) {
+                    if (a.optJSONObject(i).optInt("id") != id) n.put(a.get(i));
+                }
+                collsSave(n);
+                return new TLRPC.TL_boolTrue();
+            }
+            if (req instanceof TL_stars.reorderStarGiftCollections) {
+                final JSONArray a = collsLoad();
+                final JSONArray n = new JSONArray();
+                for (int id : ((TL_stars.reorderStarGiftCollections) req).order) {
+                    final JSONObject o = collFind(a, id);
+                    if (o != null) n.put(o);
+                }
+                for (int i = 0; i < a.length(); i++) {
+                    if (collFind(n, a.getJSONObject(i).optInt("id")) == null) n.put(a.get(i));
+                }
+                collsSave(n);
+                return new TLRPC.TL_boolTrue();
+            }
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+        return null;
+    }
+
+    private static ArrayList<Integer> collIdsOf(long uid) {
+        final ArrayList<Integer> out = new ArrayList<>();
+        final JSONArray a = collsLoad();
+        for (int i = 0; i < a.length(); i++) {
+            final JSONObject o = a.optJSONObject(i);
+            if (o != null && collGifts(o).contains(uid)) out.add(o.optInt("id"));
+        }
+        return out;
+    }
+
+    private static boolean canBuy(Def d) {
+        if (d.wl == null || d.wl.isEmpty()) return true;
+        final long me = selfId();
+        for (String x : d.wl.split(",")) {
+            if (x.isEmpty()) continue;
+            try {
+                if (Long.parseLong(x) == me) return true;
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
+    }
+
+    private static boolean listed(MyGift m) {
+        return m.resell > 0 || m.resellTon > 0;
+    }
+
+    /** Price used for sorting and the shop "from" price (TON is converted at 200 Stars per TON). */
+    private static long priceKey(MyGift m) {
+        return m.resell > 0 ? m.resell : Math.max(1, m.resellTon / 5_000_000L);
     }
 
     private static Def defById(long id) {
@@ -2376,6 +2603,36 @@ public class ButterGramOffline {
             }
             g.upgrade_variants = Math.max(models, 1);
         }
+        long cnt = 0;
+        long minP = Long.MAX_VALUE;
+        for (MyGift x : myGifts) {
+            if (x.unique && x.def == d.id && listed(x)) {
+                cnt++;
+                minP = Math.min(minP, priceKey(x));
+            }
+        }
+        try {
+            for (long pid : allProfiles()) {
+                if (pid == selfId()) continue;
+                final JSONArray pa = new JSONArray(prefsOf(pid).getString("mygifts", "[]"));
+                for (int i = 0; i < pa.length(); i++) {
+                    final JSONObject o = pa.getJSONObject(i);
+                    if (!o.optBoolean("unique") || o.optLong("def") != d.id) continue;
+                    final long rs = o.optLong("resell", 0);
+                    final long rt = o.optLong("resellTon", 0);
+                    if (rs <= 0 && rt <= 0) continue;
+                    cnt++;
+                    minP = Math.min(minP, rs > 0 ? rs : Math.max(1, rt / 5_000_000L));
+                }
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+        if (cnt > 0) {
+            g.availability_resale = cnt;
+            g.resell_min_stars = minP;
+            g.flags |= 16;
+        }
         return g;
     }
 
@@ -2387,7 +2644,13 @@ public class ButterGramOffline {
         g.num = m.num;
         g.slug = d.title.replace(" ", "") + "-" + m.num;
         g.owner_id = peer(selfId());
-        if (m.resell > 0) {
+        if (m.resellTon > 0) {
+            final TL_stars.TL_starsTonAmount ta = new TL_stars.TL_starsTonAmount();
+            ta.amount = m.resellTon;
+            g.resell_amount = new ArrayList<>();
+            g.resell_amount.add(ta);
+            g.resale_ton_only = true;
+        } else if (m.resell > 0) {
             g.resell_amount = new ArrayList<>();
             g.resell_amount.add(TL_stars.StarsAmount.ofStars(m.resell));
         }
@@ -2450,6 +2713,11 @@ public class ButterGramOffline {
             }
             s.unsaved = m.unsaved;
             s.pinned_to_top = m.pinned;
+            final ArrayList<Integer> cids = collIdsOf(m.uid);
+            if (!cids.isEmpty()) {
+                s.collection_id = cids;
+                s.flags |= 1 << 15;
+            }
             if (m.unique) {
                 s.gift = uniqueOf(account, d, m);
                 s.gift_num = m.num;
@@ -2670,7 +2938,7 @@ public class ButterGramOffline {
             if (d == null) continue;
             if (slug != null && !slugOf(d, m).equalsIgnoreCase(slug)) continue;
             if (defId != 0 && d.id != defId) continue;
-            if (onlyResale && m.resell <= 0) continue;
+            if (onlyResale && !listed(m)) continue;
             final Found f = new Found();
             f.m = m;
             f.d = d;
@@ -2699,7 +2967,7 @@ public class ButterGramOffline {
             if (d == null) continue;
             if (slug != null && !slugOf(d, m).equalsIgnoreCase(slug)) continue;
             if (defId != 0 && d.id != defId) continue;
-            if (onlyResale && m.resell <= 0) continue;
+            if (onlyResale && !listed(m)) continue;
             final Found f = new Found();
             f.m = m;
             f.d = d;
@@ -3350,6 +3618,8 @@ public class ButterGramOffline {
     }
 
     private static TLObject answerMarket(int account, TLObject req) {
+        final TLObject coll = answerCollections(account, req);
+        if (coll != null) return coll;
         if (req instanceof TL_stars.getUniqueStarGift) {
             final ArrayList<Found> l = findAll(((TL_stars.getUniqueStarGift) req).slug, 0, false);
             if (l.isEmpty()) throw new IllegalStateException("ERR:STARGIFT_SLUG_INVALID");
@@ -3362,7 +3632,13 @@ public class ButterGramOffline {
             final TL_stars.updateStarGiftPrice q = (TL_stars.updateStarGiftPrice) req;
             final MyGift m = giftByInput(q.stargift);
             if (m == null) throw new IllegalStateException("ERR:STARGIFT_ID_INVALID");
-            m.resell = q.resell_amount == null ? 0 : Math.max(0, q.resell_amount.amount);
+            m.resell = 0;
+            m.resellTon = 0;
+            if (q.resell_amount instanceof TL_stars.TL_starsTonAmount) {
+                m.resellTon = Math.max(0, q.resell_amount.amount);
+            } else if (q.resell_amount != null) {
+                m.resell = Math.max(0, q.resell_amount.amount);
+            }
             saveMyGifts();
             refreshGifts(account);
             log("resell price " + m.uid + " = " + m.resell);
@@ -3374,7 +3650,7 @@ public class ButterGramOffline {
         if (req instanceof TL_stars.getResaleStarGifts) {
             final TL_stars.getResaleStarGifts q = (TL_stars.getResaleStarGifts) req;
             final ArrayList<Found> l = findAll(null, q.gift_id, true);
-            java.util.Collections.sort(l, (x, y) -> q.sort_by_num ? Integer.compare(x.m.num, y.m.num) : Long.compare(x.m.resell, y.m.resell));
+            java.util.Collections.sort(l, (x, y) -> q.sort_by_num ? Integer.compare(x.m.num, y.m.num) : Long.compare(priceKey(x.m), priceKey(y.m)));
             final TL_stars.resaleStarGifts r = new TL_stars.resaleStarGifts();
             for (Found f : l) r.gifts.add(uniqueFor(account, f));
             r.count = r.gifts.size();
@@ -3906,7 +4182,64 @@ public class ButterGramOffline {
 
     private static boolean chatHandlers = true;
 
+    private static Chat chatByHash(String h) {
+        if (h == null) return null;
+        h = h.replace("+", "");
+        if (!h.startsWith("bgc")) return null;
+        try {
+            return chatById(Long.parseLong(h.substring(3)));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static void joinChat(Chat c) {
+        if (sees(c, selfId())) return;
+        c.members.add(selfId());
+        chats.add(c);
+        saveChats();
+        final Rec jr = add(-c.id, false, c.title);
+        jr.mkind = "chcreate";
+        jr.from = c.owner;
+        save();
+    }
+
     private static TLObject answerChat(int account, TLObject req) {
+        if (req instanceof TLRPC.TL_messages_exportChatInvite) {
+            final long pid = toId(((TLRPC.TL_messages_exportChatInvite) req).peer);
+            final TLRPC.TL_chatInviteExported e = new TLRPC.TL_chatInviteExported();
+            e.permanent = true;
+            e.link = "https://t.me/+bgc" + (-pid);
+            e.admin_id = selfId();
+            e.date = now();
+            return e;
+        }
+        if (req instanceof TLRPC.TL_messages_checkChatInvite) {
+            final Chat c = chatByHash(((TLRPC.TL_messages_checkChatInvite) req).hash);
+            if (c == null) throw new IllegalStateException("ERR:INVITE_HASH_INVALID");
+            if (sees(c, selfId())) {
+                final TLRPC.TL_chatInviteAlready r = new TLRPC.TL_chatInviteAlready();
+                r.chat = channelOf(c);
+                return r;
+            }
+            final TLRPC.TL_chatInvite r = new TLRPC.TL_chatInvite();
+            r.title = c.title;
+            r.channel = true;
+            r.broadcast = c.broadcast;
+            r.megagroup = !c.broadcast;
+            r.flags |= 1 | (c.broadcast ? 2 : 8);
+            r.photo = new TLRPC.TL_photoEmpty();
+            r.participants_count = 1 + c.members.size();
+            return r;
+        }
+        if (req instanceof TLRPC.TL_messages_importChatInvite) {
+            final Chat c = chatByHash(((TLRPC.TL_messages_importChatInvite) req).hash);
+            if (c == null) throw new IllegalStateException("ERR:INVITE_HASH_INVALID");
+            joinChat(c);
+            final TLRPC.TL_chatInviteJoinResultOk r = new TLRPC.TL_chatInviteJoinResultOk();
+            r.updates = chatUpdates(c, null, account);
+            return r;
+        }
         if (req instanceof TLRPC.TL_channels_createChannel) {
             final TLRPC.TL_channels_createChannel q = (TLRPC.TL_channels_createChannel) req;
             final Chat c = createChat(q.title, q.about, q.broadcast, null);
@@ -5055,6 +5388,7 @@ public class ButterGramOffline {
             j.put("issuer", d.issuer);
             j.put("glyph", d.glyph);
             j.put("upgrade", d.upgrade);
+            j.put("wl", d.wl);
             if (d.auc) {
                 final JSONObject au = new JSONObject();
                 au.put("on", true);
@@ -5245,6 +5579,7 @@ public class ButterGramOffline {
                     d.supply = Math.max(0, in.optInt("supply", d.supply));
                     d.price = Math.max(1, in.optLong("price", d.price));
                     d.upgrade = Math.max(0, in.optLong("upgrade", d.upgrade));
+                    d.wl = in.optString("wl", d.wl).replaceAll("[^0-9,]", "");
                     final String gl = in.optString("glyph", d.glyph).trim();
                     if (!gl.isEmpty()) d.glyph = gl;
                     d.issuer = in.optString("issuer", d.issuer).trim().toLowerCase();
@@ -6001,15 +6336,20 @@ public class ButterGramOffline {
         m.unread = unread;
         m.flags = 256 | (r.out ? 2 : 0);
         m.from_id = peer(fromId);
-        m.peer_id = peer(r.out ? r.peer : selfId());
+        m.peer_id = peer(r.peer);
         m.dialog_id = r.peer;
         if (uniq) {
             final TLRPC.TL_messageActionStarGiftUnique a = new TLRPC.TL_messageActionStarGiftUnique();
             a.gift = uniqueOf(acc(), d, mg);
             a.upgrade = true;
             a.saved = true;
-            a.from_id = peer(fromId);
-            a.peer = peer(selfId());
+            long gifter = selfId();
+            for (Rec x : records) {
+                if (x.mid == mg.uid && "sgift".equals(x.mkind)) {
+                    gifter = x.out ? selfId() : x.peer;
+                }
+            }
+            a.from_id = peer(gifter);
             a.saved_id = mg.uid;
             m.action = a;
         } else {
