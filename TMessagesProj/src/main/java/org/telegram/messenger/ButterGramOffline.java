@@ -465,6 +465,15 @@ public class ButterGramOffline {
     // ---------------------------------------------------------------- messages
 
     private static TLRPC.Message build(Rec r, boolean unread) {
+        if (r.mkind.equals("tgift") || r.mkind.equals("offer")) {
+            try {
+                final TLRPC.Message tm = r.mkind.equals("offer") ? buildOffer(r, unread) : buildTgift(r, unread);
+                if (tm != null) return tm;
+            } catch (Throwable t) {
+                log("tgift message failed: " + t);
+                FileLog.e(t);
+            }
+        }
         if (r.mkind.equals("sgift") || r.mkind.equals("ugift")) {
             try {
                 final TLRPC.Message gm = buildGift(r, unread);
@@ -800,6 +809,7 @@ public class ButterGramOffline {
     private static TLObject answer(int account, TLObject req) {
         load();
         aucTick();
+        offersTick(account);
         final String name = req.getClass().getSimpleName();
 
         final TLObject chatRes = answerChat(account, req);
@@ -1287,7 +1297,8 @@ public class ButterGramOffline {
                     return 0;
                 });
                 final long buyer = ri.to_id == null || isSelfPeer(ri.to_id) ? selfId() : toId(ri.to_id);
-                moveGift(account, rf, buyer);
+                moveGift(account, rf, buyer, (payTon ? "rT" : "rS") + price, rf.owner, true);
+                log("resale bought " + rf.m.uid + " by " + buyer + " from " + rf.owner + " for " + price + (payTon ? " nanoTON" : " stars"));
                 final TLRPC.TL_payments_paymentResult rpr = new TLRPC.TL_payments_paymentResult();
                 rpr.updates = new TLRPC.TL_updates();
                 return rpr;
@@ -1431,6 +1442,7 @@ public class ButterGramOffline {
             m.num = d.upgraded;
             saveDefs();
             saveMyGifts();
+            if (orig != null && !orig.out && isOtherProfile(orig.peer)) giftEvent(account, d, m, orig.peer, "u", false);
             final Rec r = add(orig == null ? selfId() : orig.peer, true, "");
             r.mkind = "ugift";
             r.mid = m.uid;
@@ -2262,6 +2274,379 @@ public class ButterGramOffline {
         return out;
     }
 
+    // ---------------------------------------------------------------- gift events and offers
+
+    private static MyGift synthGift(Def d, long uid, int num, int bd) {
+        final MyGift g = new MyGift();
+        g.uid = uid;
+        g.def = d.id;
+        g.num = Math.max(1, num);
+        g.bd = bd;
+        g.unique = true;
+        g.date = now();
+        return g;
+    }
+
+    private static void tfill(Rec r, Def d, MyGift m, String type) {
+        r.mkind = "tgift";
+        r.mid = m.uid;
+        r.mname = String.valueOf(d.id);
+        r.mw = m.num;
+        r.mh = m.bd;
+        r.mpath = type;
+    }
+
+    /** Service messages for a transfer / resale / accepted offer ("t", "rS12", "rT345", "oS12") or an upgrade notice ("u"). */
+    private static void giftEvent(int account, Def d, MyGift m, long other, String type, boolean mine) {
+        final long me = selfId();
+        if (mine) {
+            final Rec r = add(other, true, "");
+            tfill(r, d, m, type);
+            save();
+            post(account, () -> deliver(account, r, false), 300);
+        }
+        if (isOtherProfile(other)) {
+            Utilities.stageQueue.postRunnable(() -> {
+                synchronized (ButterGramOffline.class) {
+                    try {
+                        enterProfile(other);
+                        final Rec q = add(me, false, "");
+                        tfill(q, d, m, type);
+                        save();
+                        final int slot = slotOf(other);
+                        if (slot >= 0) deliver(slot, q, true);
+                    } catch (Throwable t) {
+                        FileLog.e(t);
+                    } finally {
+                        enter(account);
+                    }
+                }
+            }, 400);
+        }
+    }
+
+    private static TLRPC.Message buildTgift(Rec r, boolean unread) {
+        final Def d = defById(Long.parseLong(r.mname));
+        if (d == null) return null;
+        final MyGift mg = synthGift(d, r.mid, r.mw, r.mh);
+        final char t = r.mpath.isEmpty() ? 't' : r.mpath.charAt(0);
+        final TL_stars.TL_starGiftUnique g = uniqueOf(acc(), d, mg);
+        final long owner;
+        if (t == 't') owner = r.out ? r.peer : selfId();
+        else if (t == 'r') owner = r.out ? selfId() : r.peer;
+        else if (t == 'o') owner = r.out ? r.peer : selfId();
+        else owner = r.peer;
+        g.owner_id = peer(owner);
+        final TLRPC.TL_messageActionStarGiftUnique a = new TLRPC.TL_messageActionStarGiftUnique();
+        a.gift = g;
+        a.saved = true;
+        a.saved_id = r.mid;
+        if (t == 'u') {
+            a.upgrade = true;
+            a.from_id = peer(selfId());
+        } else {
+            a.from_id = peer(r.peer);
+            if (t == 't') {
+                a.transferred = true;
+            } else {
+                final long amt;
+                try {
+                    amt = Long.parseLong(r.mpath.substring(2));
+                } catch (Exception e) {
+                    return null;
+                }
+                if (r.mpath.charAt(1) == 'T') {
+                    final TL_stars.TL_starsTonAmount ta = new TL_stars.TL_starsTonAmount();
+                    ta.amount = amt;
+                    a.resale_amount = ta;
+                } else {
+                    a.resale_amount = TL_stars.StarsAmount.ofStars(amt);
+                }
+                a.from_offer = t == 'o';
+            }
+        }
+        final TLRPC.TL_messageService m = new TLRPC.TL_messageService();
+        m.id = r.id;
+        m.date = r.date;
+        m.out = r.out;
+        m.unread = unread;
+        m.flags = 256 | (r.out ? 2 : 0);
+        m.from_id = peer(r.out ? selfId() : r.peer);
+        m.peer_id = peer(r.peer);
+        m.dialog_id = r.peer;
+        m.action = a;
+        return m;
+    }
+
+    private static JSONArray offersLoad() {
+        try {
+            return new JSONArray(world().getString("offers", "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    private static void offersSave(JSONArray a) {
+        world().edit().putString("offers", a.toString()).apply();
+    }
+
+    private static JSONObject offerById(JSONArray a, long id) {
+        for (int i = 0; i < a.length(); i++) {
+            final JSONObject o = a.optJSONObject(i);
+            if (o != null && o.optLong("id") == id) return o;
+        }
+        return null;
+    }
+
+    private static TLRPC.Message buildOffer(Rec r, boolean unread) {
+        final JSONObject o = offerById(offersLoad(), r.mid);
+        final Def d = defById(Long.parseLong(r.mname));
+        if (o == null || d == null) return null;
+        final String st = o.optString("st", "p");
+        final MyGift mg = synthGift(d, o.optLong("uid"), r.mw, r.mh);
+        final TL_stars.TL_starGiftUnique g = uniqueOf(acc(), d, mg);
+        g.owner_id = peer("a".equals(st) ? o.optLong("buyer") : o.optLong("owner"));
+        final TLRPC.TL_messageActionStarGiftPurchaseOffer a = new TLRPC.TL_messageActionStarGiftPurchaseOffer();
+        a.gift = g;
+        a.accepted = "a".equals(st);
+        a.declined = "d".equals(st);
+        a.expires_at = o.optInt("exp");
+        if (o.optBoolean("ton")) {
+            final TL_stars.TL_starsTonAmount ta = new TL_stars.TL_starsTonAmount();
+            ta.amount = o.optLong("price");
+            a.price = ta;
+        } else {
+            a.price = TL_stars.StarsAmount.ofStars(o.optLong("price"));
+        }
+        final TLRPC.TL_messageService m = new TLRPC.TL_messageService();
+        m.id = r.id;
+        m.date = r.date;
+        m.out = r.out;
+        m.unread = unread;
+        m.flags = 256 | (r.out ? 2 : 0);
+        m.from_id = peer(r.out ? selfId() : r.peer);
+        m.peer_id = peer(r.peer);
+        m.dialog_id = r.peer;
+        m.action = a;
+        return m;
+    }
+
+    private static void pushEdit(int account, Rec r) {
+        enter(account);
+        final TL_update.TL_updateEditMessage ue = new TL_update.TL_updateEditMessage();
+        ue.message = build(r, false);
+        ue.pts = MessagesStorage.getInstance(account).getLastPtsValue() + 1;
+        ue.pts_count = 1;
+        final TLRPC.TL_updates upd = new TLRPC.TL_updates();
+        upd.updates.add(ue);
+        addUsers(upd.users, account);
+        upd.date = now();
+        upd.seq = 0;
+        MessagesController.getInstance(account).processUpdates(upd, false);
+    }
+
+    private static void offerRefresh(int account, JSONObject o) {
+        final long id = o.optLong("id");
+        for (long pid : new long[]{o.optLong("buyer"), o.optLong("owner")}) {
+            if (pid == selfId()) {
+                post(account, () -> {
+                    for (Rec x : records) {
+                        if ("offer".equals(x.mkind) && x.mid == id) pushEdit(account, x);
+                    }
+                }, 200);
+            } else if (isOtherProfile(pid)) {
+                Utilities.stageQueue.postRunnable(() -> {
+                    synchronized (ButterGramOffline.class) {
+                        try {
+                            enterProfile(pid);
+                            final int slot = slotOf(pid);
+                            if (slot >= 0) {
+                                for (Rec x : records) {
+                                    if ("offer".equals(x.mkind) && x.mid == id) pushEdit(slot, x);
+                                }
+                            }
+                        } catch (Throwable t) {
+                            FileLog.e(t);
+                        } finally {
+                            enter(account);
+                        }
+                    }
+                }, 300);
+            }
+        }
+    }
+
+    private static void offerRefund(JSONObject o) {
+        final boolean ton = o.optBoolean("ton");
+        final long amt = o.optLong("price");
+        final String pk = ton ? "gram" : "stars";
+        asProfile(o.optLong("buyer"), () -> {
+            prefs().edit().putLong(pk, prefs().getLong(pk, ton ? 5000000000L : 100000L) + amt).apply();
+            tx(acc(), amt, ton, "Возврат оффера", "", o.optLong("owner"));
+            return 0;
+        });
+    }
+
+    private static long offersLastTick;
+
+    private static void offersTick(int account) {
+        final long t = System.currentTimeMillis();
+        if (t - offersLastTick < 1500) return;
+        offersLastTick = t;
+        final JSONArray a = offersLoad();
+        boolean changed = false;
+        for (int i = 0; i < a.length(); i++) {
+            final JSONObject o = a.optJSONObject(i);
+            if (o == null || !"p".equals(o.optString("st", "p")) || o.optInt("exp") > now()) continue;
+            try {
+                o.put("st", "x");
+                offerRefund(o);
+                changed = true;
+                offerRefresh(account, o);
+            } catch (Exception e) {
+                FileLog.e(e);
+            }
+        }
+        if (changed) offersSave(a);
+    }
+
+    private static TLObject answerOffers(int account, TLObject req) {
+        try {
+            if (req instanceof org.telegram.tgnet.tl.TL_payments.TL_sendStarGiftOffer) {
+                final org.telegram.tgnet.tl.TL_payments.TL_sendStarGiftOffer q = (org.telegram.tgnet.tl.TL_payments.TL_sendStarGiftOffer) req;
+                final long owner = toId(q.peer);
+                Found f = null;
+                for (Found x : findAll(q.slug, 0, false)) {
+                    if (x.owner == owner) f = x;
+                }
+                if (f == null) throw new IllegalStateException("ERR:STARGIFT_SLUG_INVALID");
+                if (owner == selfId()) throw new IllegalStateException("ERR:STARGIFT_OWNER_INVALID");
+                final boolean ton = q.price instanceof TL_stars.TL_starsTonAmount;
+                final long amt = q.price == null ? 0 : q.price.amount;
+                if (amt <= 0) throw new IllegalStateException("ERR:STARS_AMOUNT_INVALID");
+                final String pk = ton ? "gram" : "stars";
+                final long bal = prefs().getLong(pk, ton ? 5000000000L : 100000L);
+                if (bal < amt) throw new IllegalStateException("ERR:BALANCE_TOO_LOW");
+                if (ton) setGram(account, bal - amt); else setStars(account, bal - amt);
+                tx(account, -amt, ton, "Оффер на подарок " + f.d.title, "", owner);
+                final JSONArray a = offersLoad();
+                final int id = world().getInt("offer_n", 0) + 1;
+                world().edit().putInt("offer_n", id).apply();
+                final JSONObject o = new JSONObject();
+                o.put("id", id);
+                o.put("buyer", selfId());
+                o.put("owner", owner);
+                o.put("uid", f.m.uid);
+                o.put("def", f.d.id);
+                o.put("num", f.m.num);
+                o.put("bd", f.m.bd);
+                o.put("price", amt);
+                o.put("ton", ton);
+                o.put("exp", now() + Math.max(60, q.duration));
+                o.put("st", "p");
+                a.put(o);
+                offersSave(a);
+                final Rec br = add(owner, true, "");
+                br.mkind = "offer";
+                br.mid = id;
+                br.mname = String.valueOf(f.d.id);
+                br.mw = f.m.num;
+                br.mh = f.m.bd;
+                save();
+                final long me = selfId();
+                final Def od = f.d;
+                final MyGift om = f.m;
+                if (isOtherProfile(owner)) {
+                    Utilities.stageQueue.postRunnable(() -> {
+                        synchronized (ButterGramOffline.class) {
+                            try {
+                                enterProfile(owner);
+                                final Rec q2 = add(me, false, "");
+                                q2.mkind = "offer";
+                                q2.mid = id;
+                                q2.mname = String.valueOf(od.id);
+                                q2.mw = om.num;
+                                q2.mh = om.bd;
+                                save();
+                                final int slot = slotOf(owner);
+                                if (slot >= 0) deliver(slot, q2, true);
+                            } catch (Throwable t) {
+                                FileLog.e(t);
+                            } finally {
+                                enter(account);
+                            }
+                        }
+                    }, 400);
+                }
+                final TL_update.TL_updateNewMessage un = new TL_update.TL_updateNewMessage();
+                un.message = build(br, false);
+                un.pts = MessagesStorage.getInstance(account).getLastPtsValue() + 1;
+                un.pts_count = 1;
+                final TLRPC.TL_updates upd = new TLRPC.TL_updates();
+                upd.updates.add(un);
+                addUsers(upd.users, account);
+                upd.date = now();
+                upd.seq = 0;
+                return upd;
+            }
+            if (req instanceof org.telegram.tgnet.tl.TL_payments.TL_resolveStarGiftOffer) {
+                final org.telegram.tgnet.tl.TL_payments.TL_resolveStarGiftOffer q = (org.telegram.tgnet.tl.TL_payments.TL_resolveStarGiftOffer) req;
+                Rec rr = null;
+                for (Rec x : records) {
+                    if (x.id == q.offer_msg_id && "offer".equals(x.mkind)) rr = x;
+                }
+                final JSONArray a = offersLoad();
+                final JSONObject o = rr == null ? null : offerById(a, rr.mid);
+                if (o == null || !"p".equals(o.optString("st", "p"))) throw new IllegalStateException("ERR:MESSAGE_ID_INVALID");
+                final TLRPC.TL_updates empty = new TLRPC.TL_updates();
+                empty.date = now();
+                if (o.optInt("exp") <= now()) {
+                    o.put("st", "x");
+                    offerRefund(o);
+                    offersSave(a);
+                    offerRefresh(account, o);
+                    throw new IllegalStateException("ERR:STARGIFT_OFFER_EXPIRED");
+                }
+                if (q.decline) {
+                    o.put("st", "d");
+                    offerRefund(o);
+                    offersSave(a);
+                    offerRefresh(account, o);
+                    return empty;
+                }
+                final MyGift m = myGiftByUid(o.optLong("uid"));
+                final Def d = m == null ? null : defById(m.def);
+                if (m == null || d == null || !m.unique) {
+                    o.put("st", "d");
+                    offerRefund(o);
+                    offersSave(a);
+                    offerRefresh(account, o);
+                    throw new IllegalStateException("ERR:STARGIFT_ID_INVALID");
+                }
+                final boolean ton = o.optBoolean("ton");
+                final long amt = o.optLong("price");
+                final String pk = ton ? "gram" : "stars";
+                prefs().edit().putLong(pk, prefs().getLong(pk, ton ? 5000000000L : 100000L) + amt).apply();
+                tx(account, amt, ton, "Продажа подарка " + d.title, "", o.optLong("buyer"));
+                final Found f = new Found();
+                f.m = m;
+                f.d = d;
+                f.owner = selfId();
+                final long buyer = o.optLong("buyer");
+                moveGift(account, f, buyer, (ton ? "oT" : "oS") + amt, buyer, true);
+                o.put("st", "a");
+                offersSave(a);
+                offerRefresh(account, o);
+                return empty;
+            }
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+        return null;
+    }
+
     private static boolean canBuy(Def d) {
         if (d.wl == null || d.wl.isEmpty()) return true;
         final long me = selfId();
@@ -2670,6 +3055,8 @@ public class ButterGramOffline {
             g.resell_amount = new ArrayList<>();
             g.resell_amount.add(TL_stars.StarsAmount.ofStars(m.resell));
         }
+        g.offer_min_stars = 10;
+        g.flags |= 1 << 13;
         g.availability_issued = Math.max(m.num, d.upgraded);
         g.availability_total = d.supply > 0 ? d.supply : 100000;
         if ("bot".equals(d.issuer)) {
@@ -3003,6 +3390,10 @@ public class ButterGramOffline {
     }
 
     private static void moveGift(int account, Found f, long buyer) {
+        moveGift(account, f, buyer, null, 0, false);
+    }
+
+    private static void moveGift(int account, Found f, long buyer, String type, long other, boolean mine) {
         final long moveUid = f.m.uid;
         asProfile(f.owner, () -> {
             myGifts.removeIf(x -> x.uid == moveUid);
@@ -3029,6 +3420,7 @@ public class ButterGramOffline {
             });
         }
         refreshGifts(account);
+        if (type != null) giftEvent(account, f.d, f.m, other, type, mine);
     }
 
 
@@ -3642,6 +4034,8 @@ public class ButterGramOffline {
     }
 
     private static TLObject answerMarket(int account, TLObject req) {
+        final TLObject offr = answerOffers(account, req);
+        if (offr != null) return offr;
         final TLObject coll = answerCollections(account, req);
         if (coll != null) return coll;
         if (req instanceof TL_stars.getUniqueStarGift) {
@@ -6146,6 +6540,8 @@ public class ButterGramOffline {
         myGifts.remove(m);
         saveMyGifts();
         refreshGifts(account);
+        final Def td = defById(m.def);
+        if (td != null && m.unique && to != selfId() && to > 0) giftEvent(account, td, m, to, "t", true);
         if (to != selfId() && isOtherProfile(to)) {
             final MyGift c = new MyGift();
             c.uid = m.uid;
