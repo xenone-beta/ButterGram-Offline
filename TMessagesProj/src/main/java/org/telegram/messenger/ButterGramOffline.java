@@ -1121,7 +1121,7 @@ public class ButterGramOffline {
             }
             f.notify_settings = new TLRPC.TL_peerNotifySettings();
             f.settings = new TLRPC.TL_peerSettings();
-            f.stargifts_count = isSelf ? myGifts.size() : isOtherProfile(uid) ? asProfile(uid, () -> {
+            f.stargifts_count = isSelf ? selfGiftCount() : isOtherProfile(uid) ? asProfile(uid, () -> {
                 int n = 0;
                 for (MyGift mg : myGifts) {
                     if (!mg.unsaved) n++;
@@ -1259,6 +1259,23 @@ public class ButterGramOffline {
                 df.invoice.prices.add(dlp);
                 return df;
             }
+            if (inv instanceof TLRPC.TL_inputInvoiceStarGiftPrepaidUpgrade) {
+                final Rec pr0 = prepaidRec(((TLRPC.TL_inputInvoiceStarGiftPrepaidUpgrade) inv).hash);
+                final Def pd = pr0 == null ? null : defById(Long.parseLong(pr0.mname));
+                if (pd == null) {
+                    log("prepaid FAIL no gift for hash");
+                    throw new IllegalStateException("ERR:STARGIFT_ID_INVALID");
+                }
+                final TLRPC.TL_payments_paymentFormStarGift pf = new TLRPC.TL_payments_paymentFormStarGift();
+                pf.form_id = 4000000000L + random.nextInt(1000000000);
+                pf.invoice = new TLRPC.TL_invoice();
+                pf.invoice.currency = "XTR";
+                final TLRPC.TL_labeledPrice plp = new TLRPC.TL_labeledPrice();
+                plp.label = pd.title;
+                plp.amount = pd.upgrade;
+                pf.invoice.prices.add(plp);
+                return pf;
+            }
             if (inv instanceof TLRPC.TL_inputInvoiceStarGiftUpgrade) {
                 final MyGift um = giftByInput(((TLRPC.TL_inputInvoiceStarGiftUpgrade) inv).stargift);
                 final Def ud = um == null ? null : defById(um.def);
@@ -1376,6 +1393,58 @@ public class ButterGramOffline {
                 dpr.updates = new TLRPC.TL_updates();
                 return dpr;
             }
+            if (inv instanceof TLRPC.TL_inputInvoiceStarGiftPrepaidUpgrade) {
+                final Rec pr0 = prepaidRec(((TLRPC.TL_inputInvoiceStarGiftPrepaidUpgrade) inv).hash);
+                final Def pd = pr0 == null ? null : defById(Long.parseLong(pr0.mname));
+                if (pd == null) {
+                    log("prepaid FAIL no gift for hash");
+                    throw new IllegalStateException("ERR:STARGIFT_ID_INVALID");
+                }
+                final long puid = pr0.mid;
+                final long ppeer = pr0.peer;
+                if (prepaidOf(puid) > 0) {
+                    throw new IllegalStateException("ERR:STARGIFT_UPGRADE_UNAVAILABLE");
+                }
+                if (isOtherProfile(ppeer)) {
+                    final MyGift rg = asProfile(ppeer, () -> myGiftByUid(puid));
+                    if (rg == null || rg.unique) {
+                        throw new IllegalStateException("ERR:STARGIFT_UPGRADE_UNAVAILABLE");
+                    }
+                }
+                final long pbal = prefs().getLong("stars", 100000L);
+                if (pbal < pd.upgrade) {
+                    throw new IllegalStateException("ERR:BALANCE_TOO_LOW");
+                }
+                setStars(account, pbal - pd.upgrade);
+                tx(account, -pd.upgrade, false, "Оплата улучшения: " + pd.title, "", ppeer);
+                setPrepaid(puid, pd.upgrade);
+                log("prepaid upgrade " + puid + " for " + pd.upgrade);
+                post(account, () -> pushEdit(account, pr0), 200);
+                if (isOtherProfile(ppeer)) {
+                    final int pslot = slotOf(ppeer);
+                    final long pback = selfId();
+                    Utilities.stageQueue.postRunnable(() -> {
+                        synchronized (ButterGramOffline.class) {
+                            try {
+                                enterProfile(ppeer);
+                                Rec rr = null;
+                                for (Rec x : records) {
+                                    if (x.mid == puid && "sgift".equals(x.mkind)) rr = x;
+                                }
+                                if (rr != null && pslot >= 0) pushEdit(pslot, rr);
+                                if (pslot >= 0) refreshGifts(pslot);
+                            } catch (Throwable t) {
+                                FileLog.e(t);
+                            } finally {
+                                enter(account);
+                            }
+                        }
+                    }, 400);
+                }
+                final TLRPC.TL_payments_paymentResult ppr = new TLRPC.TL_payments_paymentResult();
+                ppr.updates = new TLRPC.TL_updates();
+                return ppr;
+            }
             if (inv instanceof TLRPC.TL_inputInvoiceStarGiftUpgrade) {
                 final TL_stars.upgradeStarGift uq = new TL_stars.upgradeStarGift();
                 uq.keep_original_details = ((TLRPC.TL_inputInvoiceStarGiftUpgrade) inv).keep_original_details;
@@ -1430,6 +1499,15 @@ public class ButterGramOffline {
                 mg.from = selfId();
                 mg.date = now();
                 mg.bd = random.nextInt(BACKDROPS.length);
+                if (target < 0 && chatById(-target) != null) {
+                    mg.chat = target;
+                    myGifts.add(mg);
+                    saveMyGifts();
+                    refreshGifts(account);
+                }
+                if (ig.include_upgrade && d.upgrade > 0 && target != selfId()) {
+                    setPrepaid(mg.uid, d.upgrade);
+                }
                 giftMessage(account, target, true, mg, d);
                 if (isOtherProfile(target)) {
                     crossGift(account, d, mg, target);
@@ -1486,11 +1564,15 @@ public class ButterGramOffline {
                 throw new IllegalStateException("ERR:STARGIFT_ID_INVALID");
             }
             final long bal = prefs().getLong("stars", 100000L);
-            if (bal < d.upgrade) {
+            final long upCost = prepaidOf(m.uid) > 0 ? 0 : d.upgrade;
+            if (bal < upCost) {
                 throw new IllegalStateException("ERR:BALANCE_TOO_LOW");
             }
-            setStars(account, bal - d.upgrade);
-            tx(account, -d.upgrade, false, "Улучшение: " + d.title, "#" + m.num, selfId());
+            if (upCost > 0) {
+                setStars(account, bal - upCost);
+                tx(account, -upCost, false, "Улучшение: " + d.title, "#" + m.num, selfId());
+            }
+            setPrepaid(m.uid, 0);
             Rec orig = null;
             for (Rec x : records) {
                 if (x.mid == m.uid && x.mkind.equals("sgift")) orig = x;
@@ -1777,10 +1859,20 @@ public class ButterGramOffline {
             final TL_stars.TL_payments_savedStarGifts r = new TL_stars.TL_payments_savedStarGifts();
             final long gpid = toId(((TL_stars.getSavedStarGifts) req).peer);
             final boolean gself = isSelfPeer(((TL_stars.getSavedStarGifts) req).peer);
-            if (gself || isOtherProfile(gpid)) {
+            if (gself || isOtherProfile(gpid) || (gpid < 0 && chatById(-gpid) != null)) {
                 final TL_stars.getSavedStarGifts gq = (TL_stars.getSavedStarGifts) req;
                 final int gcid = gq.collection_id;
-                final ArrayList<TL_stars.SavedStarGift> glist = gself ? savedGiftsIn(account, gcid) : asProfile(gpid, () -> savedGiftsIn(account, gcid));
+                ArrayList<TL_stars.SavedStarGift> glist;
+                if (gpid < 0) {
+                    scopeChat = gpid;
+                    try {
+                        glist = savedGiftsIn(account, gcid);
+                    } finally {
+                        scopeChat = 0;
+                    }
+                } else {
+                    glist = gself ? savedGiftsIn(account, gcid) : asProfile(gpid, () -> savedGiftsIn(account, gcid));
+                }
                 for (TL_stars.SavedStarGift sg : glist) {
                     if (!gself && sg.unsaved) continue;
                     final boolean uq = sg.gift instanceof TL_stars.TL_starGiftUnique;
@@ -1894,6 +1986,47 @@ public class ButterGramOffline {
         long paid;
         boolean crafted;
         long craftAttr;
+        long chat;
+    }
+
+    private static long scopeChat = 0;
+
+    private static int chatGiftCount(long chat) {
+        int n = 0;
+        for (MyGift m : myGifts) {
+            if (m.chat == chat && !m.unsaved) n++;
+        }
+        return n;
+    }
+
+    private static int selfGiftCount() {
+        return chatGiftCount(0);
+    }
+
+    private static long prepaidOf(long uid) {
+        final String str = world().getString("pre", "");
+        for (String p : str.split(",")) {
+            final int i = p.indexOf(':');
+            if (i > 0 && p.substring(0, i).equals(String.valueOf(uid))) {
+                try {
+                    return Long.parseLong(p.substring(i + 1));
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return 0;
+    }
+
+    private static void setPrepaid(long uid, long amt) {
+        final StringBuilder sb = new StringBuilder();
+        for (String p : world().getString("pre", "").split(",")) {
+            if (p.isEmpty()) continue;
+            final int i = p.indexOf(':');
+            if (i > 0 && p.substring(0, i).equals(String.valueOf(uid))) continue;
+            sb.append(p).append(',');
+        }
+        if (amt > 0) sb.append(uid).append(':').append(amt).append(',');
+        world().edit().putString("pre", sb.toString()).apply();
     }
 
     private static final class Badge {
@@ -2059,6 +2192,7 @@ public class ButterGramOffline {
                 m.crafted = o.optBoolean("crafted", false);
                 m.craftAttr = o.optLong("craftAttr", 0);
                 m.paid = o.optLong("paid", 0);
+                m.chat = o.optLong("chat", 0);
                 myGifts.add(m);
             }
         } catch (Exception e) {
@@ -2138,6 +2272,7 @@ public class ButterGramOffline {
                 o.put("crafted", m.crafted);
                 o.put("craftAttr", m.craftAttr);
                 o.put("paid", m.paid);
+                o.put("chat", m.chat);
                 arr.put(o);
             }
             prefs().edit().putString("mygifts", arr.toString()).apply();
@@ -3289,6 +3424,7 @@ public class ButterGramOffline {
         final ArrayList<TL_stars.SavedStarGift> out = new ArrayList<>();
         final java.util.HashMap<TL_stars.SavedStarGift, MyGift> pins = new java.util.HashMap<>();
         for (MyGift m : myGifts) {
+            if (m.chat != scopeChat) continue;
             final Def d = defById(m.def);
             if (d == null) continue;
             final TL_stars.TL_savedStarGift s = new TL_stars.TL_savedStarGift();
@@ -3335,8 +3471,11 @@ public class ButterGramOffline {
                 s.flags |= 16;
                 if (d.upgrade > 0) {
                     s.can_upgrade = true;
-                    s.upgrade_stars = d.upgrade;
-                    s.flags |= 1 << 6;
+                    final long pre = prepaidOf(m.uid);
+                    if (pre > 0) {
+                        s.upgrade_stars = pre;
+                        s.flags |= 1 << 6;
+                    }
                 }
             }
             out.add(s);
@@ -4768,6 +4907,11 @@ public class ButterGramOffline {
         f.bot_verification = verOf(-c.id);
         if (f.bot_verification != null) f.flags2 |= (1 << 17);
         f.can_delete_channel = true;
+        if (c.broadcast) {
+            f.stargifts_available = true;
+            f.stargifts_count = chatGiftCount(-c.id);
+            f.flags2 |= (1 << 18);
+        }
         final Rec last = lastOf(-c.id);
         f.read_inbox_max_id = last == null ? 0 : last.id;
         f.read_outbox_max_id = f.read_inbox_max_id;
@@ -5356,11 +5500,15 @@ public class ButterGramOffline {
     }
 
     private static MyGift addMyGift(int account, Def d, boolean unique, boolean pinned, long from, String comment, boolean hidden) {
+        return addMyGift(account, d, unique, pinned, from, comment, hidden, 0L);
+    }
+
+    private static MyGift addMyGift(int account, Def d, boolean unique, boolean pinned, long from, String comment, boolean hidden, long forceUid) {
         final MyGift m = new MyGift();
         m.from = from == 0 ? selfId() : from;
         m.comment = comment == null ? "" : comment;
         m.hidden = hidden;
-        m.uid = 6000000000000L + (random.nextLong() & 0xffffffffL);
+        m.uid = forceUid != 0 ? forceUid : 6000000000000L + (random.nextLong() & 0xffffffffL);
         m.def = d.id;
         m.num = Math.max(1, d.sold);
         m.unique = unique;
@@ -5385,9 +5533,12 @@ public class ButterGramOffline {
                 final StarsController sc = StarsController.getInstance(account);
                 sc.invalidateProfileGifts(selfId());
                 sc.invalidateProfileGifts(0);
+                for (MyGift cg : myGifts) {
+                    if (cg.chat != 0) sc.invalidateProfileGifts(cg.chat);
+                }
                 final TLRPC.UserFull uf = MessagesController.getInstance(account).getUserFull(selfId());
                 if (uf != null) {
-                    uf.stargifts_count = myGifts.size();
+                    uf.stargifts_count = selfGiftCount();
                     uf.flags2 |= (1 << 18);
                     NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.userInfoDidLoad, selfId(), uf);
                 }
@@ -6806,7 +6957,7 @@ public class ButterGramOffline {
                     enterProfile(to);
                     final int slot = slotOf(to);
                     if (slot >= 0) {
-                        addMyGift(slot, d, false, false, from, mg.comment, mg.hidden);
+                        addMyGift(slot, d, false, false, from, mg.comment, mg.hidden, mg.uid);
                     }
                 } catch (Throwable t) {
                     FileLog.e(t);
@@ -6946,6 +7097,20 @@ public class ButterGramOffline {
 
     // ---------------------------------------------------------------- gift service messages (saved messages etc.)
 
+    private static Rec prepaidRec(String hash) {
+        if (hash == null || !hash.startsWith("pu")) return null;
+        try {
+            final long uid = Long.parseLong(hash.substring(2));
+            Rec found = null;
+            for (Rec x : records) {
+                if (x.mid == uid && "sgift".equals(x.mkind)) found = x;
+            }
+            return found;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private static MyGift myGiftByUid(long uid) {
         for (MyGift m : myGifts) {
             if (m.uid == uid) return m;
@@ -7028,8 +7193,19 @@ public class ButterGramOffline {
             }
             if (d.upgrade > 0 && !upgradedOld) {
                 a.can_upgrade = true;
-                a.upgrade_stars = d.upgrade;
-                a.flags |= (1 << 8);
+                final long pre = prepaidOf(r.mid);
+                if (pre > 0) {
+                    a.upgrade_stars = pre;
+                    a.flags |= (1 << 8);
+                } else if (r.out && r.peer > 0 && r.peer != selfId()) {
+                    a.prepaid_upgrade_hash = "pu" + r.mid;
+                    a.flags |= (1 << 14);
+                }
+            }
+            if (r.peer < 0) {
+                a.peer = peer(r.peer);
+                a.saved_id = r.mid;
+                a.flags |= (1 << 12);
             }
             m.action = a;
         }
