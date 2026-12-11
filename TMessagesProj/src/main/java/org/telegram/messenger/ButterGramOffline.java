@@ -1830,6 +1830,7 @@ public class ButterGramOffline {
         long resellTon;
         int aucNum;
         long paid;
+        boolean crafted;
     }
 
     private static final class Badge {
@@ -1990,6 +1991,7 @@ public class ButterGramOffline {
                 m.resell = o.optLong("resell", 0);
                 m.resellTon = o.optLong("resellTon", 0);
                 m.aucNum = o.optInt("aucNum", 0);
+                m.crafted = o.optBoolean("crafted", false);
                 m.paid = o.optLong("paid", 0);
                 myGifts.add(m);
             }
@@ -2065,6 +2067,7 @@ public class ButterGramOffline {
                 o.put("resell", m.resell);
                 o.put("resellTon", m.resellTon);
                 o.put("aucNum", m.aucNum);
+                o.put("crafted", m.crafted);
                 o.put("paid", m.paid);
                 arr.put(o);
             }
@@ -2330,6 +2333,7 @@ public class ButterGramOffline {
         if (d == null) return null;
         final MyGift mg = synthGift(d, r.mid, r.mw, r.mh);
         final char t = r.mpath.isEmpty() ? 't' : r.mpath.charAt(0);
+        mg.crafted = t == 'c';
         final TL_stars.TL_starGiftUnique g = uniqueOf(acc(), d, mg);
         final long owner;
         if (t == 't') owner = r.out ? r.peer : selfId();
@@ -2341,7 +2345,10 @@ public class ButterGramOffline {
         a.gift = g;
         a.saved = true;
         a.saved_id = r.mid;
-        if (t == 'u') {
+        if (t == 'c') {
+            a.craft = true;
+            a.from_id = peer(selfId());
+        } else if (t == 'u') {
             a.upgrade = true;
             a.from_id = peer(selfId());
         } else {
@@ -2512,6 +2519,65 @@ public class ButterGramOffline {
 
     private static TLObject answerOffers(int account, TLObject req) {
         try {
+            if (req instanceof TL_stars.getCraftStarGifts) {
+                final long gid = ((TL_stars.getCraftStarGifts) req).gift_id;
+                final TL_stars.TL_payments_savedStarGifts r = new TL_stars.TL_payments_savedStarGifts();
+                for (TL_stars.SavedStarGift sg : savedGifts(account)) {
+                    if (sg.gift instanceof TL_stars.TL_starGiftUnique && ((TL_stars.TL_starGiftUnique) sg.gift).gift_id == gid
+                        && !((TL_stars.TL_starGiftUnique) sg.gift).crafted) r.gifts.add(sg);
+                }
+                r.count = r.gifts.size();
+                addUsers(r.users, account);
+                return r;
+            }
+            if (req instanceof TL_stars.craftStarGift) {
+                final TL_stars.craftStarGift q = (TL_stars.craftStarGift) req;
+                final ArrayList<MyGift> src = new ArrayList<>();
+                for (TL_stars.InputSavedStarGift x : q.stargift) {
+                    final MyGift m = giftByInput(x);
+                    if (m == null || !m.unique || m.crafted || src.contains(m)) throw new IllegalStateException("ERR:STARGIFT_CRAFT_UNAVAILABLE");
+                    if (!src.isEmpty() && m.def != src.get(0).def) throw new IllegalStateException("ERR:STARGIFT_CRAFT_UNAVAILABLE");
+                    src.add(m);
+                }
+                if (src.size() < 2 || src.size() > 4) throw new IllegalStateException("ERR:STARGIFT_CRAFT_UNAVAILABLE");
+                final Def d = defById(src.get(0).def);
+                if (d == null) throw new IllegalStateException("ERR:STARGIFT_CRAFT_UNAVAILABLE");
+                final int chance = Math.min(1000, 250 * src.size());
+                final boolean win = random.nextInt(1000) < chance;
+                final int bd = src.get(random.nextInt(src.size())).bd;
+                myGifts.removeAll(src);
+                final TLRPC.TL_updates upd = new TLRPC.TL_updates();
+                upd.date = now();
+                upd.seq = 0;
+                if (win) {
+                    final MyGift n = new MyGift();
+                    n.uid = 6000000000000L + (random.nextLong() & 0xffffffffL);
+                    n.def = d.id;
+                    d.upgraded++;
+                    n.num = d.upgraded;
+                    n.unique = true;
+                    n.crafted = true;
+                    n.bd = bd;
+                    n.from = selfId();
+                    n.comment = "";
+                    n.date = now();
+                    myGifts.add(n);
+                    saveDefs();
+                    final Rec r = add(selfId(), true, "");
+                    tfill(r, d, n, "c");
+                    save();
+                    final TL_update.TL_updateNewMessage un = new TL_update.TL_updateNewMessage();
+                    un.message = build(r, false);
+                    un.pts = MessagesStorage.getInstance(account).getLastPtsValue() + 1;
+                    un.pts_count = 1;
+                    upd.updates.add(un);
+                }
+                saveMyGifts();
+                refreshGifts(account);
+                addUsers(upd.users, account);
+                log("craft " + src.size() + " -> " + (win ? "success" : "burned"));
+                return upd;
+            }
             if (req instanceof org.telegram.tgnet.tl.TL_payments.TL_sendStarGiftOffer) {
                 final org.telegram.tgnet.tl.TL_payments.TL_sendStarGiftOffer q = (org.telegram.tgnet.tl.TL_payments.TL_sendStarGiftOffer) req;
                 final long owner = toId(q.peer);
@@ -3057,6 +3123,11 @@ public class ButterGramOffline {
         }
         g.offer_min_stars = 10;
         g.flags |= 1 << 13;
+        g.crafted = m.crafted;
+        if (!m.crafted) {
+            g.craft_chance_permille = 250;
+            g.flags |= 1 << 16;
+        }
         g.availability_issued = Math.max(m.num, d.upgraded);
         g.availability_total = d.supply > 0 ? d.supply : 100000;
         if ("bot".equals(d.issuer)) {
@@ -3125,6 +3196,10 @@ public class ButterGramOffline {
                 s.gift = uniqueOf(account, d, m);
                 s.gift_num = m.num;
                 s.flags |= 1 << 19;
+                if (!m.crafted) {
+                    s.can_craft_at = 1;
+                    s.flags |= 1 << 20;
+                }
             } else {
                 s.gift = starGiftOf(account, d);
                 if (m.aucNum > 0) {
@@ -3406,6 +3481,7 @@ public class ButterGramOffline {
         c.num = f.m.num;
         c.unique = true;
         c.bd = f.m.bd;
+        c.crafted = f.m.crafted;
         c.from = f.owner;
         c.comment = "";
         c.date = now();
@@ -5147,6 +5223,10 @@ public class ButterGramOffline {
         if (in instanceof TL_stars.TL_inputSavedStarGiftChat) {
             return myGiftByUid(((TL_stars.TL_inputSavedStarGiftChat) in).saved_id);
         }
+        if (in instanceof TL_stars.TL_inputSavedStarGiftSlug) {
+            final ArrayList<Found> sl = scanAll(((TL_stars.TL_inputSavedStarGiftSlug) in).slug, 0, false);
+            return sl.isEmpty() ? null : sl.get(0).m;
+        }
         return null;
     }
 
@@ -6549,6 +6629,7 @@ public class ButterGramOffline {
             c.num = m.num;
             c.unique = m.unique;
             c.bd = m.bd;
+            c.crafted = m.crafted;
             c.from = selfId();
             c.comment = m.comment;
             c.date = now();

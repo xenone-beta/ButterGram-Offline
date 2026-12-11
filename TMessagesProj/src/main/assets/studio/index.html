@@ -8,11 +8,11 @@
 @media (prefers-color-scheme:dark){:root{--bg:#1c1c1d;--sec:#0f0f0f;--cell:#1c1c1d;--text:#fff;--hint:#8d8d93;--line:#54545899;--btn:#3e88f7;--link:#6ab3f3;--red:#ff453a;--green:#32d74b;--shadow:none}}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--sec);color:var(--text);font:16px/1.35 -apple-system,Roboto,"Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
-#top{position:sticky;top:0;z-index:10;background:var(--sec);display:flex;align-items:center;height:52px;padding:0 8px}
+#top{position:sticky;top:0;z-index:10;background:color-mix(in srgb,var(--sec) 86%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);display:flex;align-items:center;height:52px;padding:0 8px}
 #top .t{flex:1;text-align:center;font-weight:600;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #top button{background:none;border:0;color:var(--link);font:inherit;font-size:16px;padding:8px 10px;min-width:56px}
 #top .l{text-align:left}#top .r{text-align:right}
-#view{padding:0 0 90px}
+#view{padding:0 0 90px;animation:fi .18s ease}@keyframes fi{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 .hero{text-align:center;padding:22px 16px 14px;background:var(--sec)}
 .av svg{width:38px;height:38px}.ic svg{width:22px;height:22px}#tabs i svg{width:24px;height:24px;display:block}.av{width:78px;height:78px;border-radius:50%;margin:0 auto 10px;background:linear-gradient(135deg,#ff9e5e,#ff5e8a);display:flex;align-items:center;justify-content:center;font-size:40px;color:#fff}
 .hero h2{margin:0;font-size:22px}.hero p{margin:4px 0 0;color:var(--hint);font-size:14px}
@@ -23,7 +23,7 @@ html,body{margin:0;background:var(--sec);color:var(--text);font:16px/1.35 -apple
 .cell{display:flex;align-items:center;gap:12px;padding:10px 16px;position:relative;min-height:56px}
 .cell+.cell:before{content:"";position:absolute;top:0;left:66px;right:0;border-top:.5px solid var(--line)}
 .cell.nl+.cell:before,.grp.plain .cell+.cell:before{left:16px}
-.cell:active{background:var(--sec)}
+.cell:active{background:var(--sec)}.cell[onclick]{cursor:pointer;transition:background .12s}.grp{box-shadow:var(--shadow)}.sh{font-weight:500}.srch{margin:12px 16px 0}.srch input{width:100%;border:0;outline:0;border-radius:12px;background:var(--cell);color:var(--text);font:inherit;padding:11px 14px;box-shadow:var(--shadow)}
 .ic{width:40px;height:40px;border-radius:12px;background:var(--sec);display:flex;align-items:center;justify-content:center;font-size:23px;flex:none;overflow:hidden}
 .ic.round{border-radius:50%;color:#fff;font-size:17px;font-weight:600}
 .mid{flex:1;min-width:0}.mid b{display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -68,7 +68,10 @@ const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>
 const toast=t=>{const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(()=>e.style.display='none',1800)};
 async function api(p,b,raw,q){try{const r=await fetch(p+(q?'?'+q:''),{method:'POST',headers:{'X-K':K},body:raw||JSON.stringify(b||{})});const j=await r.json();if(j.ok===false)toast('Ошибка: '+(j.error||''));return j}catch(e){toast('Нет связи');return{ok:false}}}
 async function load(){const r=await fetch('/api/state',{method:'POST',headers:{'X-K':K},body:'{}'});S=await r.json();render()}
-const go=(page,arg)=>{stack.push({page,arg});render()},back=()=>{stack.pop();render()};
+let gq='';
+const go=(page,arg)=>{const c=stack[stack.length-1];if(c)c.y=scrollY;else go.ty=scrollY;stack.push({page,arg});try{history.pushState({d:stack.length},'')}catch(e){}render();scrollTo(0,0)},back=()=>{if(!stack.length)return;stack.pop();render();const c=stack[stack.length-1];scrollTo(0,c?(c.y||0):(go.ty||0))};
+addEventListener('popstate',()=>{if(stack.length){stack.pop();render();const c=stack[stack.length-1];scrollTo(0,c?(c.y||0):(go.ty||0))}});
+const focusQ=()=>{const e=document.getElementById('gq');if(e){e.focus();try{e.setSelectionRange(e.value.length,e.value.length)}catch(x){}}};
 const val=id=>{const e=document.getElementById(id);return e?(e.type==='checkbox'?e.checked:e.value):''};
 const colors=['#e17076','#faa774','#a695e7','#7bc862','#6ec9cb','#65aadd','#ee7aae'];
 const ava=(n,id)=>`<div class="ic round" style="background:${colors[Math.abs(id||0)%7]}">${esc((n||'?')[0].toUpperCase())}</div>`;
@@ -96,7 +99,7 @@ function render(){
 const pages={
 gifts(){bar('Подарки',0,['＋',()=>go('gift',0)]);
  return `<div class="hero"><div class="av">${IC.gift}</div><h2>Gift Studio</h2><p>Магазин подарков · баланс ${S.profile.stars} Stars</p></div>`+
- grp('Магазин')+(S.gifts.map(g=>`<div class="cell" onclick="go('gift',${g.id})"><div class="ic">${esc(g.glyph)}</div><div class="mid"><b>${esc(g.title)}${g.file?'<span class="tag">tgs</span>':''}</b><small>${g.supply?g.sold+' из '+g.supply:'без лимита'}${g.issuer?' · '+esc(g.issuer):''}${g.upgrade?' · улучшение '+g.upgrade+' Stars':''}</small></div><div class="val">${g.price} ⭐</div><div class="chev">›</div></div>`).join('')||'<div class="empty">Пока нет подарков</div>')+end('Подарки из этого списка появляются в окне «Подарить» в Telegram.')},
+ `<div class="srch"><input id="gq" placeholder="Поиск по названию или ID" value="${esc(gq)}" oninput="gq=this.value;render();focusQ()"></div>`+grp('Магазин')+(S.gifts.filter(g=>!gq||(g.title+' '+g.id).toLowerCase().includes(gq.toLowerCase())).map(g=>`<div class="cell" onclick="go('gift',${g.id})"><div class="ic">${esc(g.glyph)}</div><div class="mid"><b>${esc(g.title)}${g.file?'<span class="tag">tgs</span>':''}</b><small>${g.supply?g.sold+' из '+g.supply:'без лимита'}${g.issuer?' · '+esc(g.issuer):''}${g.upgrade?' · улучшение '+g.upgrade+' Stars':''}</small></div><div class="val">${g.price} ⭐</div><div class="chev">›</div></div>`).join('')||'<div class="empty">Пока нет подарков</div>')+end('Подарки из этого списка появляются в окне «Подарить» в Telegram.')},
 gift(id){const g=id?S.gifts.find(x=>x.id==id):{title:'',supply:100,price:50,upgrade:0,issuer:'',glyph:'🎁'};
  bar(id?g.title:'Новый подарок',['Подарки',back],null);mainBtn('Сохранить',`saveGift(${id})`);
  return `<div class="hero"><div class="av">${esc(g.glyph)}</div></div>`+grp()+fld('e_glyph','Эмодзи',g.glyph)+fld('e_title','Название',g.title)+fld('e_supply','Тираж (0 — без лимита)',g.supply,'','number')+fld('e_price','Цена в звёздах',g.price,'','number')+fld('e_upgrade','Цена улучшения в ⭐ (0 — без улучшения)',g.upgrade||0,'','number')+fld('e_issuer','Издатель (username, me, bot или пусто)',g.issuer)+fld('e_wl','Белый список покупки (ID через запятую, пусто — все)',g.wl||'')+end()+
