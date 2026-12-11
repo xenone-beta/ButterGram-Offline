@@ -1581,7 +1581,12 @@ public class ButterGramOffline {
             m.pinned = false;
             m.keep = ((TL_stars.upgradeStarGift) req).keep_original_details;
             d.upgraded++;
-            m.num = d.upgraded;
+            if (m.aucNum > 0) {
+                m.num = m.aucNum;
+                if (d.upgraded < m.num) d.upgraded = m.num;
+            } else {
+                m.num = d.upgraded;
+            }
             saveDefs();
             saveMyGifts();
             if (orig != null && !orig.out && isOtherProfile(orig.peer)) giftEvent(account, d, m, orig.peer, "u", false);
@@ -6701,7 +6706,12 @@ public class ButterGramOffline {
                     final Def ud = defById(m.def);
                     if (ud != null) {
                         ud.upgraded++;
-                        m.num = ud.upgraded;
+                        if (m.aucNum > 0) {
+                            m.num = m.aucNum;
+                            if (ud.upgraded < m.num) ud.upgraded = m.num;
+                        } else {
+                            m.num = ud.upgraded;
+                        }
                         saveDefs();
                     }
                     saveMyGifts();
