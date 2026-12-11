@@ -3047,10 +3047,10 @@ public class ButterGramOffline {
             g.sold_out = d.sold >= d.supply;
             g.first_sale_date = now() - 86400;
         }
-        if ("bot".equals(d.issuer)) {
-            g.released_by = peer(BOT_ID);
-        } else if ("me".equals(d.issuer)) {
-            g.released_by = peer(selfId());
+        final TLRPC.Peer rb = releasedBy(d);
+        if (rb != null) {
+            g.released_by = rb;
+            g.flags |= 32;
         }
         if (d.auc) {
             final Auc ax = aucLoad(d.id);
@@ -3130,10 +3130,10 @@ public class ButterGramOffline {
         }
         g.availability_issued = Math.max(m.num, d.upgraded);
         g.availability_total = d.supply > 0 ? d.supply : 100000;
-        if ("bot".equals(d.issuer)) {
-            g.released_by = peer(BOT_ID);
-        } else if ("me".equals(d.issuer)) {
-            g.released_by = peer(selfId());
+        final TLRPC.Peer rb = releasedBy(d);
+        if (rb != null) {
+            g.released_by = rb;
+            g.flags |= 32;
         }
 
         final java.util.Random rr = new java.util.Random(m.uid * 31 + m.num);
@@ -6496,6 +6496,24 @@ public class ButterGramOffline {
     private static Person personById(long id) {
         for (Person p : persons) {
             if (p.id == id) return p;
+        }
+        return null;
+    }
+
+    private static TLRPC.Peer releasedBy(Def d) {
+        final String is = d.issuer == null ? "" : d.issuer.trim().replace("@", "");
+        if (is.isEmpty()) return null;
+        if (is.equalsIgnoreCase("bot")) return peer(BOT_ID);
+        if (is.equalsIgnoreCase("me")) return peer(selfId());
+        final Person p = personByUsername(is);
+        if (p != null) return peer(p.id);
+        if (is.equalsIgnoreCase("GiftStudioBot")) return peer(BOT_ID);
+        try {
+            for (long pid : allProfiles()) {
+                if (is.equalsIgnoreCase(prefsOf(pid).getString("username", ""))) return peer(pid);
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
         }
         return null;
     }
