@@ -1661,9 +1661,10 @@ public class ButterGramOffline {
                 v.objects.add(ed);
                 boolean known = false;
                 for (Def kd : defs) {
-                    if (kd.id == id || patternId(kd) == id) known = true;
+                    final long kb = id >= STATUS_PAT && id < STATUS_PAT * 2 ? id - STATUS_PAT : id;
+                    if (kd.id == kb || patternId(kd) == kb) known = true;
                     for (Attr ka : kd.attrs) {
-                        if ((ka.kind < 2 || ka.kind == 3) && attrDocId(kd, ka) == id) known = true;
+                        if ((ka.kind < 2 || ka.kind == 3) && attrDocId(kd, ka) == kb) known = true;
                     }
                 }
                 log("emojiDoc " + id + (known ? " ok " : " UNKNOWN ") + (ed == null ? "null" : ed.mime_type));
@@ -1807,7 +1808,7 @@ public class ButterGramOffline {
                     o.put("until", ((TLRPC.TL_inputEmojiStatusCollectible) es).until);
                     for (TL_stars.StarGiftAttribute at : wg.attributes) {
                         if (at instanceof TL_stars.starGiftAttributeModel) o.put("doc", ((TL_stars.starGiftAttributeModel) at).document.id);
-                        if (at instanceof TL_stars.starGiftAttributePattern) o.put("pdoc", ((TL_stars.starGiftAttributePattern) at).document.id);
+                        if (at instanceof TL_stars.starGiftAttributePattern) o.put("pdoc", ((TL_stars.starGiftAttributePattern) at).document.id + STATUS_PAT);
                         if (at instanceof TL_stars.starGiftAttributeBackdrop) {
                             final TL_stars.starGiftAttributeBackdrop wb = (TL_stars.starGiftAttributeBackdrop) at;
                             o.put("c1", wb.center_color);
@@ -3127,12 +3128,15 @@ public class ButterGramOffline {
         return d;
     }
 
+    private static final long STATUS_PAT = 7000000000000L;
+
     private static TLRPC.Document emojiDoc(int account, long id) {
+        final long base = id >= STATUS_PAT && id < STATUS_PAT * 2 ? id - STATUS_PAT : id;
         for (Def d : defs) {
-            if (d.id == id) return makeDoc(account, d.id, d.glyph, false, d.file);
-            if (patternId(d) == id) return makeDoc(account, id, d.glyph, true, d.file);
+            if (d.id == base) return makeDoc(account, id, d.glyph, false, d.file);
+            if (patternId(d) == base) return makeDoc(account, id, d.glyph, true, d.file);
             for (Attr a : d.attrs) {
-                if ((a.kind < 2 || a.kind == 3) && attrDocId(d, a) == id) return makeDoc(account, id, d.glyph, a.kind == 1, a.file);
+                if ((a.kind < 2 || a.kind == 3) && attrDocId(d, a) == base) return makeDoc(account, id, d.glyph, a.kind == 1, a.file);
             }
         }
         for (Badge b : badges) {
@@ -5184,6 +5188,8 @@ public class ButterGramOffline {
         return isProfile(uid) ? prefsOf(uid) : world();
     }
 
+    private static String lastStatusLog = "";
+
     private static TLRPC.EmojiStatus emojiStatusOf() {
         return emojiStatusOf(prefs());
     }
@@ -5199,7 +5205,13 @@ public class ButterGramOffline {
                 c.document_id = o.optLong("doc");
                 c.title = o.optString("title", "");
                 c.slug = o.optString("slug", "");
-                c.pattern_document_id = o.optLong("pdoc");
+                long pd0 = o.optLong("pdoc");
+                if (pd0 != 0 && pd0 < STATUS_PAT) pd0 += STATUS_PAT;
+                c.pattern_document_id = pd0;
+                if (!js.equals(lastStatusLog)) {
+                    lastStatusLog = js;
+                    log("status collectible doc=" + c.document_id + " pdoc=" + pd0 + " colors=" + Integer.toHexString(c.pattern_color));
+                }
                 c.center_color = o.optInt("c1");
                 c.edge_color = o.optInt("c2");
                 c.pattern_color = o.optInt("c3");
