@@ -1244,6 +1244,21 @@ public class ButterGramOffline {
                 tf.invoice.prices.add(tlp);
                 return tf;
             }
+            if (inv instanceof TLRPC.TL_inputInvoiceStarGiftDropOriginalDetails) {
+                final MyGift dm = giftByInput(((TLRPC.TL_inputInvoiceStarGiftDropOriginalDetails) inv).stargift);
+                if (dm == null) {
+                    throw new IllegalStateException("ERR:STARGIFT_ID_INVALID");
+                }
+                final TLRPC.TL_payments_paymentFormStarGift df = new TLRPC.TL_payments_paymentFormStarGift();
+                df.form_id = 4000000000L + random.nextInt(1000000000);
+                df.invoice = new TLRPC.TL_invoice();
+                df.invoice.currency = "XTR";
+                final TLRPC.TL_labeledPrice dlp = new TLRPC.TL_labeledPrice();
+                dlp.label = "Remove description";
+                dlp.amount = 200;
+                df.invoice.prices.add(dlp);
+                return df;
+            }
             if (inv instanceof TLRPC.TL_inputInvoiceStarGiftUpgrade) {
                 final MyGift um = giftByInput(((TLRPC.TL_inputInvoiceStarGiftUpgrade) inv).stargift);
                 final Def ud = um == null ? null : defById(um.def);
@@ -1281,15 +1296,40 @@ public class ButterGramOffline {
             final TLRPC.InputInvoice inv = ((TL_stars.TL_payments_sendStarsForm) req).invoice;
             if (inv instanceof TLRPC.TL_inputInvoiceStarGiftResale) {
                 final TLRPC.TL_inputInvoiceStarGiftResale ri = (TLRPC.TL_inputInvoiceStarGiftResale) inv;
-                final ArrayList<Found> rl = findAll(ri.slug, 0, true);
-                if (rl.isEmpty()) throw new IllegalStateException("ERR:STARGIFT_SLUG_INVALID");
+                ArrayList<Found> rl = findAll(ri.slug, 0, true);
+                if (rl.isEmpty()) {
+                    log("resale FAIL no listed gift for slug '" + ri.slug + "'");
+                    rl = findAll(ri.slug, 0, false);
+                    if (!rl.isEmpty()) {
+                        log("resale FAIL gift exists but is not listed (owner " + rl.get(0).owner + ")");
+                    }
+                    throw new IllegalStateException("ERR:STARGIFT_SLUG_INVALID");
+                }
                 final Found rf = rl.get(0);
-                if (rf.owner == selfId()) throw new IllegalStateException("ERR:STARGIFT_OWNER_INVALID");
+                if (rf.owner == selfId()) {
+                    // own listing: just take it off the market (no real buyer in offline mode)
+                    final long ownUid = rf.m.uid;
+                    for (MyGift x : myGifts) {
+                        if (x.uid == ownUid) {
+                            x.resell = 0;
+                            x.resellTon = 0;
+                        }
+                    }
+                    saveMyGifts();
+                    refreshGifts(account);
+                    log("resale own listing withdrawn " + ownUid);
+                    final TLRPC.TL_payments_paymentResult opr = new TLRPC.TL_payments_paymentResult();
+                    opr.updates = new TLRPC.TL_updates();
+                    return opr;
+                }
                 final boolean payTon = rf.m.resellTon > 0 || ri.ton;
                 final long price = payTon ? (rf.m.resellTon > 0 ? rf.m.resellTon : rf.m.resell * 5_000_000L) : rf.m.resell;
                 final String pk = payTon ? "gram" : "stars";
                 final long bal = prefs().getLong(pk, payTon ? 5000000000L : 100000L);
-                if (bal < price) throw new IllegalStateException("ERR:BALANCE_TOO_LOW");
+                if (bal < price) {
+                    log("resale FAIL balance " + bal + " < " + price + " (" + pk + ")");
+                    throw new IllegalStateException("ERR:BALANCE_TOO_LOW");
+                }
                 if (payTon) setGram(account, bal - price); else setStars(account, bal - price);
                 tx(account, -price, payTon, "Покупка подарка " + rf.d.title, "", rf.owner);
                 asProfile(rf.owner, () -> {
@@ -1315,6 +1355,26 @@ public class ButterGramOffline {
                 final TLRPC.TL_payments_paymentResult tpr = new TLRPC.TL_payments_paymentResult();
                 tpr.updates = new TLRPC.TL_updates();
                 return tpr;
+            }
+            if (inv instanceof TLRPC.TL_inputInvoiceStarGiftDropOriginalDetails) {
+                final MyGift dm = giftByInput(((TLRPC.TL_inputInvoiceStarGiftDropOriginalDetails) inv).stargift);
+                if (dm == null) {
+                    throw new IllegalStateException("ERR:STARGIFT_ID_INVALID");
+                }
+                final long dbal = prefs().getLong("stars", 100000L);
+                if (dbal < 200) {
+                    throw new IllegalStateException("ERR:BALANCE_TOO_LOW");
+                }
+                setStars(account, dbal - 200);
+                tx(account, -200, false, "Удаление описания подарка", "", 0);
+                dm.keep = false;
+                dm.comment = "";
+                saveMyGifts();
+                refreshGifts(account);
+                log("original details dropped " + dm.uid);
+                final TLRPC.TL_payments_paymentResult dpr = new TLRPC.TL_payments_paymentResult();
+                dpr.updates = new TLRPC.TL_updates();
+                return dpr;
             }
             if (inv instanceof TLRPC.TL_inputInvoiceStarGiftUpgrade) {
                 final TL_stars.upgradeStarGift uq = new TL_stars.upgradeStarGift();
@@ -3209,8 +3269,10 @@ public class ButterGramOffline {
         g.attributes.add(bd);
         if (m.keep) {
             final TL_stars.starGiftAttributeOriginalDetails od = new TL_stars.starGiftAttributeOriginalDetails();
-            od.sender_id = peer(m.from == 0 ? selfId() : m.from);
-            od.flags |= 1;
+            if (!m.hidden) {
+                od.sender_id = peer(m.from == 0 ? selfId() : m.from);
+                od.flags |= 1;
+            }
             od.recipient_id = peer(selfId());
             od.date = m.date;
             if (m.comment != null && !m.comment.isEmpty()) {
@@ -6936,7 +6998,7 @@ public class ButterGramOffline {
                     gifter = x.out ? selfId() : x.peer;
                 }
             }
-            a.from_id = peer(gifter);
+            if (!mg.hidden) a.from_id = peer(gifter);
             a.saved_id = mg.uid;
             m.action = a;
         } else {
