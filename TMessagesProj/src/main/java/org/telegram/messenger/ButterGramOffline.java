@@ -1521,7 +1521,7 @@ public class ButterGramOffline {
                 for (Def kd : defs) {
                     if (kd.id == id || patternId(kd) == id) known = true;
                     for (Attr ka : kd.attrs) {
-                        if (ka.kind < 2 && attrDocId(kd, ka) == id) known = true;
+                        if ((ka.kind < 2 || ka.kind == 3) && attrDocId(kd, ka) == id) known = true;
                     }
                 }
                 log("emojiDoc " + id + (known ? " ok " : " UNKNOWN ") + (ed == null ? "null" : ed.mime_type));
@@ -1796,6 +1796,8 @@ public class ButterGramOffline {
         int aucPer = 2;
         long aucMin = 50;
         String wl = "";
+        boolean craft;
+        int craftPct = 25;
         final ArrayList<Attr> attrs = new ArrayList<>();
     }
 
@@ -1831,6 +1833,7 @@ public class ButterGramOffline {
         int aucNum;
         long paid;
         boolean crafted;
+        long craftAttr;
     }
 
     private static final class Badge {
@@ -1910,6 +1913,8 @@ public class ButterGramOffline {
                     d.aucPer = o.optInt("aucp", 2);
                     d.aucMin = o.optLong("aucm", 50);
                     d.wl = o.optString("wl", "");
+                    d.craft = o.optBoolean("craft", false);
+                    d.craftPct = o.optInt("craftp", 25);
                     final JSONArray aa = o.optJSONArray("attrs");
                     if (aa != null) {
                         for (int k = 0; k < aa.length(); k++) {
@@ -1992,6 +1997,7 @@ public class ButterGramOffline {
                 m.resellTon = o.optLong("resellTon", 0);
                 m.aucNum = o.optInt("aucNum", 0);
                 m.crafted = o.optBoolean("crafted", false);
+                m.craftAttr = o.optLong("craftAttr", 0);
                 m.paid = o.optLong("paid", 0);
                 myGifts.add(m);
             }
@@ -2023,6 +2029,8 @@ public class ButterGramOffline {
                 o.put("aucp", d.aucPer);
                 o.put("aucm", d.aucMin);
                 o.put("wl", d.wl);
+                o.put("craft", d.craft);
+                o.put("craftp", d.craftPct);
                 final JSONArray aa = new JSONArray();
                 for (Attr at : d.attrs) {
                     final JSONObject ao = new JSONObject();
@@ -2068,6 +2076,7 @@ public class ButterGramOffline {
                 o.put("resellTon", m.resellTon);
                 o.put("aucNum", m.aucNum);
                 o.put("crafted", m.crafted);
+                o.put("craftAttr", m.craftAttr);
                 o.put("paid", m.paid);
                 arr.put(o);
             }
@@ -2297,6 +2306,7 @@ public class ButterGramOffline {
         r.mw = m.num;
         r.mh = m.bd;
         r.mpath = type;
+        r.mmime = String.valueOf(m.craftAttr);
     }
 
     /** Service messages for a transfer / resale / accepted offer ("t", "rS12", "rT345", "oS12") or an upgrade notice ("u"). */
@@ -2334,6 +2344,10 @@ public class ButterGramOffline {
         final MyGift mg = synthGift(d, r.mid, r.mw, r.mh);
         final char t = r.mpath.isEmpty() ? 't' : r.mpath.charAt(0);
         mg.crafted = t == 'c';
+        try {
+            mg.craftAttr = Long.parseLong(r.mmime);
+        } catch (Exception ignored) {
+        }
         final TL_stars.TL_starGiftUnique g = uniqueOf(acc(), d, mg);
         final long owner;
         if (t == 't') owner = r.out ? r.peer : selfId();
@@ -2517,6 +2531,28 @@ public class ButterGramOffline {
         if (changed) offersSave(a);
     }
 
+    /** Picks a craft-only model; higher tiers become likelier with more ingredients. */
+    private static long pickCraftModel(Def d, int ingredients) {
+        final int[] w = {0, 50, 30, 15, 5};
+        final ArrayList<Attr> l = new ArrayList<>();
+        int total = 0;
+        for (Attr a : d.attrs) {
+            if (a.kind != 3) continue;
+            final int t = Math.max(1, Math.min(4, a.rarity));
+            final int ww = w[t] + (t - 1) * (ingredients - 2) * 4;
+            l.add(a);
+            total += ww;
+        }
+        if (l.isEmpty()) return 0;
+        int roll = random.nextInt(Math.max(1, total));
+        for (Attr a : l) {
+            final int t = Math.max(1, Math.min(4, a.rarity));
+            roll -= w[t] + (t - 1) * (ingredients - 2) * 4;
+            if (roll < 0) return a.id;
+        }
+        return l.get(0).id;
+    }
+
     private static TLObject answerOffers(int account, TLObject req) {
         try {
             if (req instanceof TL_stars.getCraftStarGifts) {
@@ -2541,8 +2577,8 @@ public class ButterGramOffline {
                 }
                 if (src.size() < 2 || src.size() > 4) throw new IllegalStateException("ERR:STARGIFT_CRAFT_UNAVAILABLE");
                 final Def d = defById(src.get(0).def);
-                if (d == null) throw new IllegalStateException("ERR:STARGIFT_CRAFT_UNAVAILABLE");
-                final int chance = Math.min(1000, 250 * src.size());
+                if (d == null || !d.craft) throw new IllegalStateException("ERR:STARGIFT_CRAFT_UNAVAILABLE");
+                final int chance = Math.min(1000, d.craftPct * 10 * src.size());
                 final boolean win = random.nextInt(1000) < chance;
                 final int bd = src.get(random.nextInt(src.size())).bd;
                 myGifts.removeAll(src);
@@ -2557,6 +2593,7 @@ public class ButterGramOffline {
                     n.num = d.upgraded;
                     n.unique = true;
                     n.crafted = true;
+                    n.craftAttr = pickCraftModel(d, src.size());
                     n.bd = bd;
                     n.from = selfId();
                     n.comment = "";
@@ -2900,7 +2937,7 @@ public class ButterGramOffline {
             if (d.id == id) return makeDoc(account, d.id, d.glyph, false, d.file);
             if (patternId(d) == id) return makeDoc(account, id, d.glyph, true, d.file);
             for (Attr a : d.attrs) {
-                if (a.kind < 2 && attrDocId(d, a) == id) return makeDoc(account, id, d.glyph, a.kind == 1, a.file);
+                if ((a.kind < 2 || a.kind == 3) && attrDocId(d, a) == id) return makeDoc(account, id, d.glyph, a.kind == 1, a.file);
             }
         }
         for (Badge b : badges) {
@@ -2974,6 +3011,22 @@ public class ButterGramOffline {
         at.rarity = r;
     }
 
+    private static void setTier(TL_stars.StarGiftAttribute at, int tier) {
+        switch (tier) {
+            case 2:
+                at.rarity = new TL_stars.TL_starGiftAttributeRarityRare();
+                break;
+            case 3:
+                at.rarity = new TL_stars.TL_starGiftAttributeRarityEpic();
+                break;
+            case 4:
+                at.rarity = new TL_stars.TL_starGiftAttributeRarityLegendary();
+                break;
+            default:
+                at.rarity = new TL_stars.TL_starGiftAttributeRarityUncommon();
+        }
+    }
+
     private static TL_stars.starGiftAttributeModel modelAttr(int account, Def d, Attr am) {
         final TL_stars.starGiftAttributeModel model = new TL_stars.starGiftAttributeModel();
         if (am != null) {
@@ -2983,7 +3036,11 @@ public class ButterGramOffline {
             model.name = d.title;
             model.document = makeDoc(account, d.id, d.glyph, false, d.file);
         }
-        setRarity(model, am != null && am.rarity > 0 ? am.rarity : Math.max(1, 1000 / attrCount(d, 0)));
+        if (am != null && am.kind == 3) {
+            setTier(model, am.rarity);
+        } else {
+            setRarity(model, am != null && am.rarity > 0 ? am.rarity : Math.max(1, 1000 / attrCount(d, 0)));
+        }
         return model;
     }
 
@@ -3124,8 +3181,8 @@ public class ButterGramOffline {
         g.offer_min_stars = 10;
         g.flags |= 1 << 13;
         g.crafted = m.crafted;
-        if (!m.crafted) {
-            g.craft_chance_permille = 250;
+        if (!m.crafted && d.craft) {
+            g.craft_chance_permille = d.craftPct * 10;
             g.flags |= 1 << 16;
         }
         g.availability_issued = Math.max(m.num, d.upgraded);
@@ -3137,7 +3194,12 @@ public class ButterGramOffline {
         }
 
         final java.util.Random rr = new java.util.Random(m.uid * 31 + m.num);
-        final Attr am = pickAttr(d, 0, rr);
+        Attr am = pickAttr(d, 0, rr);
+        if (m.crafted && m.craftAttr != 0) {
+            for (Attr ca : d.attrs) {
+                if (ca.kind == 3 && ca.id == m.craftAttr) am = ca;
+            }
+        }
         final Attr ap = pickAttr(d, 1, rr);
         final Attr ab = pickAttr(d, 2, rr);
 
@@ -3196,7 +3258,7 @@ public class ButterGramOffline {
                 s.gift = uniqueOf(account, d, m);
                 s.gift_num = m.num;
                 s.flags |= 1 << 19;
-                if (!m.crafted) {
+                if (!m.crafted && d.craft) {
                     s.can_craft_at = 1;
                     s.flags |= 1 << 20;
                 }
@@ -3482,6 +3544,7 @@ public class ButterGramOffline {
         c.unique = true;
         c.bd = f.m.bd;
         c.crafted = f.m.crafted;
+        c.craftAttr = f.m.craftAttr;
         c.from = f.owner;
         c.comment = "";
         c.date = now();
@@ -5887,6 +5950,8 @@ public class ButterGramOffline {
             j.put("glyph", d.glyph);
             j.put("upgrade", d.upgrade);
             j.put("wl", d.wl);
+            j.put("craft", d.craft);
+            j.put("craftPct", d.craftPct);
             if (d.auc) {
                 final JSONObject au = new JSONObject();
                 au.put("on", true);
@@ -6007,14 +6072,14 @@ public class ButterGramOffline {
                 final String kind = q.get("kind");
                 final long id = Long.parseLong(q.get("id"));
                 final String nm = q.get("name");
-                if ("model".equals(kind) || "pattern".equals(kind)) {
+                if ("model".equals(kind) || "pattern".equals(kind) || "craftmodel".equals(kind)) {
                     final Def d = defById(id);
                     if (d == null) return "{\"ok\":false,\"error\":\"no gift\"}";
                     final Attr a = new Attr();
                     a.id = d.attrCounter++;
-                    a.kind = "model".equals(kind) ? 0 : 1;
+                    a.kind = "model".equals(kind) ? 0 : "craftmodel".equals(kind) ? 3 : 1;
                     final String lb = q.get("label");
-                    a.name = lb == null || lb.isEmpty() ? (a.kind == 0 ? "Model " : "Pattern ") + (a.id + 1) : lb;
+                    a.name = lb == null || lb.isEmpty() ? (a.kind == 0 ? "Model " : a.kind == 3 ? "Craft " : "Pattern ") + (a.id + 1) : lb;
                     final String rq = q.get("rarity");
                     if (rq != null && !rq.isEmpty()) a.rarity = Math.max(0, Math.min(1000, Integer.parseInt(rq)));
                     final File of = new File(dir(), "attr_" + id + "_" + a.id + extOf(nm));
@@ -6078,6 +6143,8 @@ public class ButterGramOffline {
                     d.price = Math.max(1, in.optLong("price", d.price));
                     d.upgrade = Math.max(0, in.optLong("upgrade", d.upgrade));
                     d.wl = in.optString("wl", d.wl).replaceAll("[^0-9,]", "");
+                    d.craft = in.optBoolean("craft", d.craft);
+                    d.craftPct = Math.max(1, Math.min(100, in.optInt("craftPct", d.craftPct)));
                     final String gl = in.optString("glyph", d.glyph).trim();
                     if (!gl.isEmpty()) d.glyph = gl;
                     d.issuer = in.optString("issuer", d.issuer).trim().toLowerCase();
@@ -6648,6 +6715,7 @@ public class ButterGramOffline {
             c.unique = m.unique;
             c.bd = m.bd;
             c.crafted = m.crafted;
+            c.craftAttr = m.craftAttr;
             c.from = selfId();
             c.comment = m.comment;
             c.date = now();
