@@ -10530,7 +10530,7 @@ public class StarGiftSheet extends BottomSheetWithRecyclerListView implements No
                     chance += gifts[i].getGift().craft_chance_permille;
                 }
             }
-            return chance;
+            return Math.min(900, chance);
         }
 
         public TL_stars.StarGift getFirstGift() {

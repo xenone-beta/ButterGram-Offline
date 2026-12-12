@@ -1342,20 +1342,27 @@ public class ButterGramOffline {
                 final boolean payTon = rf.m.resellTon > 0 || ri.ton;
                 final long price = payTon ? (rf.m.resellTon > 0 ? rf.m.resellTon : rf.m.resell * 5_000_000L) : rf.m.resell;
                 final String pk = payTon ? "gram" : "stars";
+                final long buyer = ri.to_id == null || isSelfPeer(ri.to_id) ? selfId() : toId(ri.to_id);
+                log("resale request slug=" + ri.slug + " owner=" + rf.owner + " buyer=" + buyer + " price=" + price + " " + pk);
+                if (buyer == rf.owner) {
+                    log("resale FAIL buyer is the owner");
+                    throw new IllegalStateException("ERR:STARGIFT_OWNER_INVALID");
+                }
                 final long bal = prefs().getLong(pk, payTon ? 5000000000L : 100000L);
                 if (bal < price) {
                     log("resale FAIL balance " + bal + " < " + price + " (" + pk + ")");
                     throw new IllegalStateException("ERR:BALANCE_TOO_LOW");
                 }
-                if (payTon) setGram(account, bal - price); else setStars(account, bal - price);
+                final long payer = selfId();
+                if (!moveGift(account, rf, buyer, (payTon ? "rT" : "rS") + price, rf.owner, true)) {
+                    throw new IllegalStateException("ERR:STARGIFT_SLUG_INVALID");
+                }
+                final long bal2 = prefs().getLong(pk, payTon ? 5000000000L : 100000L);
+                if (payTon) setGram(account, bal2 - price); else setStars(account, bal2 - price);
                 tx(account, -price, payTon, "Покупка подарка " + rf.d.title, "", rf.owner);
-                asProfile(rf.owner, () -> {
-                    prefs().edit().putLong(pk, prefs().getLong(pk, payTon ? 5000000000L : 100000L) + price).apply();
-                    return 0;
-                });
-                final long buyer = ri.to_id == null || isSelfPeer(ri.to_id) ? selfId() : toId(ri.to_id);
-                moveGift(account, rf, buyer, (payTon ? "rT" : "rS") + price, rf.owner, true);
-                log("resale bought " + rf.m.uid + " by " + buyer + " from " + rf.owner + " for " + price + (payTon ? " nanoTON" : " stars"));
+                final SharedPreferences sp = prefsOf(rf.owner);
+                sp.edit().putLong(pk, sp.getLong(pk, payTon ? 5000000000L : 100000L) + price).commit();
+                log("resale bought " + rf.m.uid + " by " + buyer + " (payer " + payer + ") from " + rf.owner + " for " + price + (payTon ? " nanoTON" : " stars"));
                 final TLRPC.TL_payments_paymentResult rpr = new TLRPC.TL_payments_paymentResult();
                 rpr.updates = new TLRPC.TL_updates();
                 return rpr;
@@ -1910,11 +1917,29 @@ public class ButterGramOffline {
         }
         if (req instanceof org.telegram.tgnet.tl.TL_fragment.TL_getCollectibleInfo) {
             final org.telegram.tgnet.tl.TL_fragment.TL_collectibleInfo r = new org.telegram.tgnet.tl.TL_fragment.TL_collectibleInfo();
-            r.purchase_date = now() - 86400 * 30;
+            final org.telegram.tgnet.tl.TL_fragment.InputCollectible ic = ((org.telegram.tgnet.tl.TL_fragment.TL_getCollectibleInfo) req).collectible;
+            String key = "";
+            if (ic instanceof org.telegram.tgnet.tl.TL_fragment.TL_inputCollectibleUsername) {
+                key = "u:" + ((org.telegram.tgnet.tl.TL_fragment.TL_inputCollectibleUsername) ic).username.toLowerCase();
+            } else if (ic instanceof org.telegram.tgnet.tl.TL_fragment.TL_inputCollectiblePhone) {
+                key = "p:" + ((org.telegram.tgnet.tl.TL_fragment.TL_inputCollectiblePhone) ic).phone.replaceAll("[^0-9]", "");
+            }
+            double ton = 250;
+            int when = now() - 86400 * 30;
+            try {
+                final JSONObject vo = new JSONObject(world().getString("coll_vals", "{}")).optJSONObject(key);
+                if (vo != null) {
+                    ton = vo.optDouble("ton", 250);
+                    when = vo.optInt("date", when);
+                }
+            } catch (Exception e) {
+                FileLog.e(e);
+            }
+            r.purchase_date = when;
             r.currency = "USD";
-            r.amount = 1234500L;
+            r.amount = Math.round(ton * 5 * 100);
             r.crypto_currency = "TON";
-            r.crypto_amount = 250000000000L;
+            r.crypto_amount = Math.round(ton * 1e9);
             r.url = "https://fragment.com";
             return r;
         }
@@ -2300,6 +2325,71 @@ public class ButterGramOffline {
             world().edit().putString("defs", arr.toString()).apply();
         } catch (Exception e) {
             FileLog.e(e);
+        }
+    }
+
+    private static JSONObject giftJson(MyGift m) throws Exception {
+        final JSONObject o = new JSONObject();
+        o.put("uid", m.uid);
+                o.put("def", m.def);
+                o.put("num", m.num);
+                o.put("unique", m.unique);
+                o.put("pinned", m.pinned);
+                o.put("date", m.date);
+                o.put("bd", m.bd);
+                o.put("from", m.from);
+                o.put("comment", m.comment);
+                o.put("hidden", m.hidden);
+                o.put("unsaved", m.unsaved);
+                o.put("keep", m.keep);
+                o.put("pin", m.pin);
+                o.put("resell", m.resell);
+                o.put("resellTon", m.resellTon);
+                o.put("aucNum", m.aucNum);
+                o.put("crafted", m.crafted);
+                o.put("craftAttr", m.craftAttr);
+                o.put("paid", m.paid);
+                o.put("chat", m.chat);
+                o.put("aM", m.aM);
+                o.put("aP", m.aP);
+                o.put("aB", m.aB);
+        return o;
+    }
+
+    /** Moves a gift between two profiles by editing their saved lists directly (no profile switching). */
+    private static boolean moveRaw(long owner, long buyer, long uid, MyGift c) {
+        synchronized (ButterGramOffline.class) {
+            try {
+                final SharedPreferences os = prefsOf(owner);
+                final JSONArray src = new JSONArray(os.getString("mygifts", "[]"));
+                final JSONArray left = new JSONArray();
+                boolean found = false;
+                for (int k = 0; k < src.length(); k++) {
+                    final JSONObject x = src.getJSONObject(k);
+                    if (x.optLong("uid") == uid) {
+                        found = true;
+                    } else {
+                        left.put(x);
+                    }
+                }
+                if (!found) {
+                    log("move FAIL gift " + uid + " not in owner " + owner);
+                    return false;
+                }
+                os.edit().putString("mygifts", left.toString()).commit();
+                final SharedPreferences bs = prefsOf(buyer);
+                final JSONArray dst = owner == buyer ? left : new JSONArray(bs.getString("mygifts", "[]"));
+                dst.put(giftJson(c));
+                bs.edit().putString("mygifts", dst.toString()).commit();
+                final long back = activeId;
+                activeId = -1;
+                enterProfile(back);
+                return true;
+            } catch (Exception e) {
+                FileLog.e(e);
+                log("move FAIL " + e);
+                return false;
+            }
         }
     }
 
@@ -2828,10 +2918,10 @@ public class ButterGramOffline {
                     if (!src.isEmpty() && m.def != src.get(0).def) throw new IllegalStateException("ERR:STARGIFT_CRAFT_UNAVAILABLE");
                     src.add(m);
                 }
-                if (src.size() < 2 || src.size() > 4) throw new IllegalStateException("ERR:STARGIFT_CRAFT_UNAVAILABLE");
+                if (src.size() < 1 || src.size() > 4) throw new IllegalStateException("ERR:STARGIFT_CRAFT_UNAVAILABLE");
                 final Def d = defById(src.get(0).def);
                 if (d == null || !d.craft) throw new IllegalStateException("ERR:STARGIFT_CRAFT_UNAVAILABLE");
-                final int chance = Math.min(1000, d.craftPct * 10 * src.size());
+                final int chance = Math.min(900, d.craftPct * 10 * src.size());
                 final boolean win = random.nextInt(1000) < chance;
                 final int bd = src.get(random.nextInt(src.size())).bd;
                 myGifts.removeAll(src);
@@ -2982,14 +3072,21 @@ public class ButterGramOffline {
                 final boolean ton = o.optBoolean("ton");
                 final long amt = o.optLong("price");
                 final String pk = ton ? "gram" : "stars";
-                prefs().edit().putLong(pk, prefs().getLong(pk, ton ? 5000000000L : 100000L) + amt).apply();
-                tx(account, amt, ton, "Продажа подарка " + d.title, "", o.optLong("buyer"));
                 final Found f = new Found();
                 f.m = m;
                 f.d = d;
                 f.owner = selfId();
                 final long buyer = o.optLong("buyer");
-                moveGift(account, f, buyer, (ton ? "oT" : "oS") + amt, buyer, true);
+                log("offer accept uid=" + m.uid + " seller=" + f.owner + " buyer=" + buyer + " price=" + amt);
+                if (buyer == f.owner || !moveGift(account, f, buyer, (ton ? "oT" : "oS") + amt, buyer, true)) {
+                    o.put("st", "d");
+                    offerRefund(o);
+                    offersSave(a);
+                    offerRefresh(account, o);
+                    throw new IllegalStateException("ERR:STARGIFT_ID_INVALID");
+                }
+                prefs().edit().putLong(pk, prefs().getLong(pk, ton ? 5000000000L : 100000L) + amt).commit();
+                tx(account, amt, ton, "Продажа подарка " + d.title, "", buyer);
                 o.put("st", "a");
                 offersSave(a);
                 offerRefresh(account, o);
@@ -3434,11 +3531,15 @@ public class ButterGramOffline {
             g.resell_amount = new ArrayList<>();
             g.resell_amount.add(TL_stars.StarsAmount.ofStars(m.resell));
         }
-        g.offer_min_stars = 10;
-        g.flags |= 1 << 13;
+        long viewer = slotId(account);
+        if (viewer < 0) viewer = legacyId();
+        if (viewer != selfId()) {
+            g.offer_min_stars = 10;
+            g.flags |= 1 << 13;
+        }
         g.crafted = m.crafted;
         if (!m.crafted && d.craft) {
-            g.craft_chance_permille = d.craftPct * 10;
+            g.craft_chance_permille = Math.min(900, d.craftPct * 10);
             g.flags |= 1 << 16;
         }
         g.availability_issued = Math.max(m.num, d.upgraded);
@@ -3802,13 +3903,8 @@ public class ButterGramOffline {
         moveGift(account, f, buyer, null, 0, false);
     }
 
-    private static void moveGift(int account, Found f, long buyer, String type, long other, boolean mine) {
-        final long moveUid = f.m.uid;
-        asProfile(f.owner, () -> {
-            myGifts.removeIf(x -> x.uid == moveUid);
-            saveMyGifts();
-            return 0;
-        });
+
+    private static boolean moveGift(int account, Found f, long buyer, String type, long other, boolean mine) {
         final MyGift c = new MyGift();
         c.uid = f.m.uid;
         c.def = f.m.def;
@@ -3817,23 +3913,34 @@ public class ButterGramOffline {
         c.bd = f.m.bd;
         c.crafted = f.m.crafted;
         c.craftAttr = f.m.craftAttr;
+        c.aucNum = f.m.aucNum;
+        c.aM = f.m.aM;
+        c.aP = f.m.aP;
+        c.aB = f.m.aB;
         c.from = f.owner;
         c.comment = "";
         c.date = now();
-        if (buyer == selfId()) {
-            myGifts.add(c);
-            saveMyGifts();
-        } else {
-            asProfile(buyer, () -> {
-                myGifts.add(c);
-                saveMyGifts();
-                return 0;
-            });
-        }
-        refreshGifts(account);
+        // the saved list of the active profile must be written first, otherwise the reload below would drop changes
+        saveMyGifts();
+        final boolean ok = moveRaw(f.owner, buyer, f.m.uid, c);
+        log("moveGift " + f.m.uid + " " + f.owner + " -> " + buyer + " ok=" + ok);
+        if (!ok) return false;
+        refreshGifts(account, f.owner, buyer);
         if (type != null) giftEvent(account, f.d, f.m, other, type, mine);
+        return true;
     }
 
+    private static void refreshGifts(int account, long... extra) {
+        refreshGifts(account);
+        AndroidUtilities.runOnUIThread(() -> {
+            try {
+                final StarsController sc = StarsController.getInstance(account);
+                for (long x : extra) sc.invalidateProfileGifts(x);
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+        });
+    }
 
     // ---------------------------------------------------------------- auctions
 
@@ -6327,6 +6434,7 @@ public class ButterGramOffline {
         final JSONObject c = new JSONObject();
         c.put("usernames", new JSONArray(prefs().getString("coll_users", "[]")));
         c.put("phone", prefs().getString("coll_phone", ""));
+        c.put("vals", new JSONObject(world().getString("coll_vals", "{}")));
         o.put("coll", c);
         o.put("people", peopleJson());
         final JSONArray accs = new JSONArray();
@@ -6457,11 +6565,12 @@ public class ButterGramOffline {
                     d.title = in.optString("title", d.title).trim();
                     if (d.title.isEmpty()) d.title = "Gift";
                     d.supply = Math.max(0, in.optInt("supply", d.supply));
+                    if (d.auc) d.supply = aucTotal(d);
                     d.price = Math.max(1, in.optLong("price", d.price));
                     d.upgrade = Math.max(0, in.optLong("upgrade", d.upgrade));
                     d.wl = in.optString("wl", d.wl).replaceAll("[^0-9,]", "");
                     d.craft = in.optBoolean("craft", d.craft);
-                    d.craftPct = Math.max(1, Math.min(100, in.optInt("craftPct", d.craftPct)));
+                    d.craftPct = Math.max(1, Math.min(90, in.optInt("craftPct", d.craftPct)));
                     final String gl = in.optString("glyph", d.glyph).trim();
                     if (!gl.isEmpty()) d.glyph = gl;
                     d.issuer = in.optString("issuer", d.issuer).trim().toLowerCase();
@@ -6558,10 +6667,31 @@ public class ButterGramOffline {
                     applySelf(account);
                     return "{\"ok\":true}";
                 }
+                case "/api/coll/value": {
+                    final String k0 = in.getString("kind");
+                    String v0 = in.optString("value", "").replace("@", "").trim().toLowerCase();
+                    if (!k0.equals("username")) v0 = v0.replaceAll("[^0-9]", "");
+                    final JSONObject all = new JSONObject(world().getString("coll_vals", "{}"));
+                    final JSONObject one = new JSONObject();
+                    one.put("ton", Math.max(0, in.optDouble("ton", 0)));
+                    one.put("date", now());
+                    all.put((k0.equals("username") ? "u:" : "p:") + v0, one);
+                    world().edit().putString("coll_vals", all.toString()).apply();
+                    return "{\"ok\":true}";
+                }
                 case "/api/coll": {
                     final String kind = in.getString("kind");
                     final String val = in.optString("value", "").replace("@", "").trim();
                     final boolean remove = in.optBoolean("remove", false);
+                    if (!remove && in.has("ton") && !val.isEmpty()) {
+                        final String vk = kind.equals("username") ? "u:" + val.toLowerCase() : "p:" + (val.replaceAll("[^0-9]", "").startsWith("888") || val.replaceAll("[^0-9]", "").isEmpty() ? val.replaceAll("[^0-9]", "") : "888" + val.replaceAll("[^0-9]", ""));
+                        final JSONObject all = new JSONObject(world().getString("coll_vals", "{}"));
+                        final JSONObject one = new JSONObject();
+                        one.put("ton", Math.max(0, in.optDouble("ton", 0)));
+                        one.put("date", now());
+                        all.put(vk, one);
+                        world().edit().putString("coll_vals", all.toString()).apply();
+                    }
                     if (kind.equals("username")) {
                         final ArrayList<String> list = collUsernames();
                         if (remove) {
@@ -6923,13 +7053,17 @@ public class ButterGramOffline {
         final String is = d.issuer == null ? "" : d.issuer.trim().replace("@", "");
         if (is.isEmpty()) return null;
         if (is.equalsIgnoreCase("bot")) return peer(BOT_ID);
-        if (is.equalsIgnoreCase("me")) return peer(selfId());
+        if (is.equalsIgnoreCase("me")) return peer(legacyId());
         final Person p = personByUsername(is);
         if (p != null) return peer(p.id);
         if (is.equalsIgnoreCase("GiftStudioBot")) return peer(BOT_ID);
         try {
             for (long pid : allProfiles()) {
                 if (is.equalsIgnoreCase(prefsOf(pid).getString("username", ""))) return peer(pid);
+                final JSONArray cu = new JSONArray(prefsOf(pid).getString("coll_users", "[]"));
+                for (int k = 0; k < cu.length(); k++) {
+                    if (is.equalsIgnoreCase(cu.getString(k))) return peer(pid);
+                }
             }
         } catch (Exception e) {
             FileLog.e(e);
@@ -7008,6 +7142,32 @@ public class ButterGramOffline {
         u.last_name = ln.isEmpty() ? null : ln;
         final String un = pp.getString("username", "");
         u.username = un.isEmpty() ? null : un;
+        final String cph = pp.getString("coll_phone", "");
+        final String ph0 = cph.isEmpty() ? pp.getString("phone", "") : cph;
+        if (!ph0.isEmpty()) u.phone = ph0;
+        u.usernames = new ArrayList<>();
+        try {
+            final JSONArray cu = new JSONArray(pp.getString("coll_users", "[]"));
+            boolean seen = false;
+            for (int k = 0; k < cu.length(); k++) {
+                final TLRPC.TL_username tu = new TLRPC.TL_username();
+                tu.active = true;
+                tu.editable = false;
+                tu.username = cu.getString(k);
+                u.usernames.add(tu);
+                if (tu.username.equalsIgnoreCase(un)) seen = true;
+            }
+            if (cu.length() > 0 && !un.isEmpty() && !seen) {
+                final TLRPC.TL_username tu = new TLRPC.TL_username();
+                tu.active = true;
+                tu.editable = true;
+                tu.username = un;
+                u.usernames.add(0, tu);
+            }
+            if (u.username == null && cu.length() > 0) u.username = cu.getString(0);
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
         u.verified = pp.getBoolean("verified", false);
         u.premium = pp.getBoolean("premium", false);
         u.contact = true;
