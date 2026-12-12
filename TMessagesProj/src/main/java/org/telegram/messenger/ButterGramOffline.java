@@ -561,7 +561,92 @@ public class ButterGramOffline {
             FileLog.e(t);
         }
         addLinkEntities(m);
+        if (m.media == null && m.message != null) {
+            final TLRPC.MessageMedia wm = webPageMedia(acc(), m.message);
+            if (wm != null) {
+                m.media = wm;
+                m.flags |= 512;
+            }
+        }
         return m;
+    }
+
+    // ---------------------------------------------------------------- link previews for t.me links
+
+    private static final java.util.regex.Pattern TME_RE = java.util.regex.Pattern.compile(
+            "(?i)(?:https?://)?(?:www\\.)?(?:t|telegram)\\.(?:me|dog)/(@?[A-Za-z0-9_]+)(?:/([A-Za-z0-9_\\-]+))?");
+    private static final java.util.Set<String> TME_RESERVED = new java.util.HashSet<>(java.util.Arrays.asList(
+            "joinchat", "c", "s", "share", "proxy", "socks", "setlanguage", "addtheme", "boost", "giftcode", "invoice", "m", "contact", "login", "addlist", "bg", "confirmphone", "iv", "addstickers", "addemoji", "nft", "addtheme", "login", "web", "k", "a"));
+
+    private static TLRPC.TL_webPage mkPage(String url, String type, String title, String desc) {
+        final TLRPC.TL_webPage w = new TLRPC.TL_webPage();
+        w.id = (url.hashCode() & 0x7fffffffL) + 6000000000000L;
+        w.url = url;
+        w.display_url = url.replace("https://", "");
+        w.hash = 0;
+        w.type = type;
+        w.site_name = "Telegram";
+        w.flags |= 1 | 2;
+        if (title != null && !title.isEmpty()) {
+            w.title = title;
+            w.flags |= 4;
+        }
+        if (desc != null && !desc.isEmpty()) {
+            w.description = desc;
+            w.flags |= 8;
+        }
+        return w;
+    }
+
+    private static TLRPC.MessageMedia webPageMedia(int account, String text) {
+        if (text == null || text.isEmpty() || !text.toLowerCase().contains("me/")) return null;
+        try {
+            final java.util.regex.Matcher mt = TME_RE.matcher(text);
+            if (!mt.find()) return null;
+            final String a = mt.group(1).replace("@", "");
+            final String b = mt.group(2);
+            final String url = "https://t.me/" + a + (b == null ? "" : "/" + b);
+            TLRPC.TL_webPage w = null;
+            if (a.equalsIgnoreCase("nft") && b != null) {
+                final ArrayList<Found> fl = findAll(b, 0, false);
+                if (fl.isEmpty()) return null;
+                final TL_stars.TL_starGiftUnique ug = uniqueFor(account, fl.get(0));
+                w = mkPage(url, "telegram_nft", ug.title + " #" + ug.num, null);
+                final TLRPC.TL_webPageAttributeUniqueStarGift at = new TLRPC.TL_webPageAttributeUniqueStarGift();
+                at.gift = ug;
+                w.attributes.add(at);
+                w.flags |= 1 << 12;
+            } else if ((a.equalsIgnoreCase("addstickers") || a.equalsIgnoreCase("addemoji")) && b != null) {
+                final Pack p = packByShort(b);
+                if (p == null) return null;
+                w = mkPage(url, "telegram_stickerset", p.title, p.emoji ? "Emojipack with " + p.items.size() + " emoji." : "Sticker pack with " + p.items.size() + " stickers.");
+                final TLRPC.TL_webPageAttributeStickerSet at = new TLRPC.TL_webPageAttributeStickerSet();
+                at.emojis = p.emoji;
+                for (int i = 0; i < p.items.size() && i < 4; i++) at.stickers.add(packDoc(account, p, p.items.get(i)));
+                w.attributes.add(at);
+                w.flags |= 1 << 12;
+            } else if (!TME_RESERVED.contains(a.toLowerCase())) {
+                Chat found = null;
+                for (Chat c : chats) {
+                    if (!c.username.isEmpty() && c.username.equalsIgnoreCase(a)) found = c;
+                }
+                if (found != null) {
+                    w = mkPage(url, found.broadcast ? "telegram_channel" : "telegram_megagroup", found.title, found.about == null || found.about.isEmpty() ? null : found.about);
+                } else {
+                    final TLRPC.User u = findByUsername(a);
+                    if (u != null) {
+                        w = mkPage(url, "telegram_user", null, "You can contact @" + a + " right away.");
+                    }
+                }
+            }
+            if (w == null) return null;
+            final TLRPC.TL_messageMediaWebPage mm = new TLRPC.TL_messageMediaWebPage();
+            mm.webpage = w;
+            return mm;
+        } catch (Throwable t) {
+            FileLog.e(t);
+            return null;
+        }
     }
 
     private static final java.util.regex.Pattern LINK_RE = java.util.regex.Pattern.compile(
@@ -857,6 +942,13 @@ public class ButterGramOffline {
         if (stkRes != null) {
             return stkRes;
         }
+        if (req instanceof org.telegram.tgnet.tl.TL_account.getWebPagePreview) {
+            final org.telegram.tgnet.tl.TL_account.webPagePreview wp = new org.telegram.tgnet.tl.TL_account.webPagePreview();
+            final TLRPC.MessageMedia pm = webPageMedia(account, ((org.telegram.tgnet.tl.TL_account.getWebPagePreview) req).message);
+            wp.media = pm != null ? pm : new TLRPC.TL_messageMediaEmpty();
+            addUsers(wp.users, account);
+            return wp;
+        }
         if (req instanceof TLRPC.TL_messages_getMessages) {
             final TLRPC.TL_messages_messages gm = new TLRPC.TL_messages_messages();
             for (int gid : ((TLRPC.TL_messages_getMessages) req).id) {
@@ -1100,6 +1192,11 @@ public class ButterGramOffline {
             if (!le.isEmpty()) {
                 r.entities = le;
                 r.flags |= 128;
+            }
+            final TLRPC.MessageMedia sentWm = webPageMedia(account, mine.text);
+            if (sentWm != null) {
+                r.media = sentWm;
+                r.flags |= 512;
             }
             if (to == BOT_ID) {
                 handleCommand(account, mine.text);
