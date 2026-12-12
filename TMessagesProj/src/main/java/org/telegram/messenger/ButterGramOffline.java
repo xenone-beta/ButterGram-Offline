@@ -806,9 +806,12 @@ public class ButterGramOffline {
         } catch (IllegalStateException t) {
             final String m = t.getMessage();
             err = error(m != null && m.startsWith("ERR:") ? m.substring(4) : "OFFLINE_MODE");
+            if (m == null || !m.startsWith("ERR:")) {
+                log("ISE in " + req.getClass().getSimpleName() + ": " + m + (t.getStackTrace().length > 0 ? " at " + t.getStackTrace()[0] : ""));
+            }
         } catch (Throwable t) {
             FileLog.e(t);
-            log("EXC in " + req.getClass().getSimpleName() + ": " + t);
+            log("EXC in " + req.getClass().getSimpleName() + ": " + t + (t.getStackTrace().length > 0 ? " at " + t.getStackTrace()[0] : ""));
         }
         if (res == null && err == null) {
             res = emptyAnswer(req);
@@ -853,6 +856,22 @@ public class ButterGramOffline {
         final TLObject stkRes = answerStickers(account, req);
         if (stkRes != null) {
             return stkRes;
+        }
+        if (req instanceof TLRPC.TL_messages_getMessages) {
+            final TLRPC.TL_messages_messages gm = new TLRPC.TL_messages_messages();
+            for (int gid : ((TLRPC.TL_messages_getMessages) req).id) {
+                for (Rec gr : records) {
+                    if (gr.id == gid) {
+                        final TLRPC.Message gmsg = build(gr, false);
+                        if (gmsg != null) gm.messages.add(gmsg);
+                        break;
+                    }
+                }
+            }
+            gm.count = gm.messages.size();
+            addUsers(gm.users, account);
+            addChats(gm.chats);
+            return gm;
         }
         final TLObject chatRes = answerChat(account, req);
         if (chatRes != null) {
@@ -1349,9 +1368,6 @@ public class ButterGramOffline {
             if (d == null) {
                 throw new IllegalStateException("ERR:STARGIFT_INVALID");
             }
-            if (!canBuy(d)) {
-                throw new IllegalStateException("ERR:STARGIFT_USAGE_LIMITED");
-            }
             final TLRPC.TL_payments_paymentFormStarGift form = new TLRPC.TL_payments_paymentFormStarGift();
             form.form_id = 4000000000L + random.nextInt(1000000000);
             form.invoice = new TLRPC.TL_invoice();
@@ -1407,7 +1423,13 @@ public class ButterGramOffline {
                     throw new IllegalStateException("ERR:BALANCE_TOO_LOW");
                 }
                 final long payer = selfId();
+                pendMsg = ri.message == null || ri.message.text == null ? "" : ri.message.text;
+                pendHide = !ri.show_name;
+                pendFrom = buyer != payer ? payer : 0;
                 if (!moveGift(account, rf, buyer, (payTon ? "rT" : "rS") + price, rf.owner, true)) {
+                    pendMsg = "";
+                    pendHide = false;
+                    pendFrom = 0;
                     throw new IllegalStateException("ERR:STARGIFT_SLUG_INVALID");
                 }
                 final long bal2 = prefs().getLong(pk, payTon ? 5000000000L : 100000L);
@@ -1946,6 +1968,12 @@ public class ButterGramOffline {
                 } else {
                     glist = gself ? savedGiftsIn(account, gcid) : asProfile(gpid, () -> savedGiftsIn(account, gcid));
                 }
+                glist = new ArrayList<>(glist);
+                glist.sort((x1, x2) -> {
+                    if (x1.pinned_to_top != x2.pinned_to_top) return x1.pinned_to_top ? -1 : 1;
+                    if (x1.date != x2.date) return Integer.compare(x2.date, x1.date);
+                    return Long.compare(x2.saved_id, x1.saved_id);
+                });
                 for (TL_stars.SavedStarGift sg : glist) {
                     if (!gself && sg.unsaved) continue;
                     final boolean uq = sg.gift instanceof TL_stars.TL_starGiftUnique;
@@ -2759,6 +2787,7 @@ public class ButterGramOffline {
         else if (t == 'o') owner = r.out ? r.peer : selfId();
         else owner = r.peer;
         g.owner_id = peer(owner);
+        g.flags |= 1;
         final TLRPC.TL_messageActionStarGiftUnique a = new TLRPC.TL_messageActionStarGiftUnique();
         a.gift = g;
         a.saved = true;
@@ -2831,6 +2860,7 @@ public class ButterGramOffline {
         final MyGift mg = synthGift(d, o.optLong("uid"), r.mw, r.mh);
         final TL_stars.TL_starGiftUnique g = uniqueOf(acc(), d, mg);
         g.owner_id = peer("a".equals(st) ? o.optLong("buyer") : o.optLong("owner"));
+        g.flags |= 1;
         final TLRPC.TL_messageActionStarGiftPurchaseOffer a = new TLRPC.TL_messageActionStarGiftPurchaseOffer();
         a.gift = g;
         a.accepted = "a".equals(st);
@@ -3521,13 +3551,6 @@ public class ButterGramOffline {
             g.sold_out = d.sold >= d.supply;
             g.first_sale_date = now() - 86400;
         }
-        if (!canBuy(d)) {
-            g.limited = true;
-            if (g.availability_total == 0) g.availability_total = 1000;
-            g.availability_remains = 0;
-            g.sold_out = true;
-            if (g.first_sale_date == 0) g.first_sale_date = now() - 86400;
-        }
         final TLRPC.Peer rb = releasedBy(d);
         if (rb != null) {
             g.released_by = rb;
@@ -3592,6 +3615,7 @@ public class ButterGramOffline {
         g.num = m.num;
         g.slug = d.title.replace(" ", "") + "-" + m.num;
         g.owner_id = peer(selfId());
+        g.flags |= 1;
         if (m.resellTon > 0) {
             final TL_stars.TL_starsTonAmount ta = new TL_stars.TL_starsTonAmount();
             ta.amount = m.resellTon;
@@ -3975,6 +3999,10 @@ public class ButterGramOffline {
     }
 
 
+    private static String pendMsg = "";
+    private static boolean pendHide = false;
+    private static long pendFrom = 0;
+
     private static boolean moveGift(int account, Found f, long buyer, String type, long other, boolean mine) {
         final MyGift c = new MyGift();
         c.uid = f.m.uid;
@@ -3988,8 +4016,13 @@ public class ButterGramOffline {
         c.aM = f.m.aM;
         c.aP = f.m.aP;
         c.aB = f.m.aB;
-        c.from = f.owner;
-        c.comment = "";
+        c.from = pendFrom != 0 ? pendFrom : f.owner;
+        c.comment = pendMsg;
+        c.hidden = pendHide;
+        c.keep = !pendMsg.isEmpty();
+        pendMsg = "";
+        pendHide = false;
+        pendFrom = 0;
         c.date = now();
         // the saved list of the active profile must be written first, otherwise the reload below would drop changes
         saveMyGifts();
@@ -4634,6 +4667,7 @@ public class ButterGramOffline {
             r.gift = uniqueFor(account, l.get(0));
             if (l.get(0).m.unsaved && l.get(0).owner != selfId()) {
                 r.gift.owner_id = null;
+                r.gift.flags = (r.gift.flags & ~1) | 2;
                 r.gift.owner_name = prefsOf(l.get(0).owner).getString("name", "");
             }
             addUsers(r.users, account);
@@ -5111,6 +5145,8 @@ public class ButterGramOffline {
             ch.admin_rights = rightsFor(c, selfId());
             ch.flags |= 1 << 14;
         }
+        ch.default_banned_rights = new TLRPC.TL_chatBannedRights();
+        ch.flags |= 1 << 18;
         ch.bot_verification_icon = verIconOf(-c.id);
         if (ch.bot_verification_icon != 0) ch.flags2 |= 1 << 13;
         if (!c.username.isEmpty()) {
