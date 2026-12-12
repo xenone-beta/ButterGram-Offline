@@ -744,6 +744,34 @@ public class ButterGramOffline {
     }
 
     /** Neutral reply for requests nobody handles: tries the usual empty answers (true / empty list / no changes). */
+    private static String peerInfo(TLObject req) {
+        final StringBuilder sb = new StringBuilder();
+        try {
+            for (String fn : new String[]{"peer", "channel", "chat_id", "from_peer", "to_peer"}) {
+                try {
+                    final java.lang.reflect.Field f = req.getClass().getField(fn);
+                    final Object v = f.get(req);
+                    if (v != null) sb.append(" ").append(fn).append("=").append(v.getClass().getSimpleName()).append(v instanceof TLObject ? "" : ":" + v);
+                } catch (NoSuchFieldException ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return sb.toString();
+    }
+
+    /** Harmless empty results for read requests the offline world has nothing for. */
+    private static TLObject emptyAnswer(TLObject req) {
+        if (req instanceof TLRPC.TL_messages_search || req instanceof TLRPC.TL_messages_getSavedHistory || req instanceof TLRPC.TL_messages_getScheduledHistory) {
+            final TLRPC.TL_messages_messages r = new TLRPC.TL_messages_messages();
+            return r;
+        }
+        if (req instanceof TLRPC.TL_messages_getSavedDialogs) {
+            return new TLRPC.TL_messages_savedDialogs();
+        }
+        return null;
+    }
+
     private static TLObject defaultAnswer(TLObject req) {
         final int[] ctors = {0x997275b5, 0x1cb5c415, 0xe317af7e};
         for (int c : ctors) {
@@ -774,11 +802,12 @@ public class ButterGramOffline {
             log("EXC in " + req.getClass().getSimpleName() + ": " + t);
         }
         if (res == null && err == null) {
-            res = defaultAnswer(req);
+            res = emptyAnswer(req);
+            if (res == null) res = defaultAnswer(req);
             if (res != null) {
                 log("default answer for " + req.getClass().getSimpleName() + " -> " + res.getClass().getSimpleName());
             } else {
-                log("unhandled " + req.getClass().getSimpleName());
+                log("unhandled " + req.getClass().getSimpleName() + peerInfo(req));
                 err = error("OFFLINE_MODE");
             }
         } else if (err != null) {
