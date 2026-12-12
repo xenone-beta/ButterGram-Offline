@@ -1486,6 +1486,7 @@ public class ButterGramOffline {
                     mg.keep = true;
                     d.upgraded++;
                     mg.num = d.upgraded;
+                    applyPlan(d, mg);
                     saveDefs();
                     saveMyGifts();
                 }
@@ -1587,6 +1588,7 @@ public class ButterGramOffline {
             } else {
                 m.num = d.upgraded;
             }
+            applyPlan(d, m);
             saveDefs();
             saveMyGifts();
             if (orig != null && !orig.out && isOtherProfile(orig.peer)) giftEvent(account, d, m, orig.peer, "u", false);
@@ -1957,6 +1959,8 @@ public class ButterGramOffline {
         boolean craft;
         int craftPct = 25;
         final ArrayList<Attr> attrs = new ArrayList<>();
+        /** Planned looks for future upgrades: {number, model, pattern, backdrop} (attribute id + 1, 0 = random). */
+        final ArrayList<long[]> plans = new ArrayList<>();
     }
 
     /** A custom look for upgraded gifts: kind 0 = model, 1 = pattern, 2 = backdrop. */
@@ -1993,9 +1997,34 @@ public class ButterGramOffline {
         boolean crafted;
         long craftAttr;
         long chat;
+        long aM;
+        long aP;
+        long aB;
     }
 
     private static long scopeChat = 0;
+
+    /** Applies (and consumes) the look planned for this upgrade number, if there is one. */
+    private static void applyPlan(Def d, MyGift m) {
+        for (long[] p : new ArrayList<>(d.plans)) {
+            if (p[0] == m.num) {
+                m.aM = p[1];
+                m.aP = p[2];
+                m.aB = p[3];
+                d.plans.remove(p);
+                saveDefs();
+                log("plan applied to " + d.title + " #" + m.num);
+            }
+        }
+    }
+
+    private static Attr attrOfId(Def d, long idPlus1, int kind) {
+        if (idPlus1 <= 0) return null;
+        for (Attr a : d.attrs) {
+            if (a.id == idPlus1 - 1 && (a.kind == kind || (kind == 0 && a.kind == 3))) return a;
+        }
+        return null;
+    }
 
     private static int chatGiftCount(long chat) {
         int n = 0;
@@ -2114,6 +2143,13 @@ public class ButterGramOffline {
                     d.wl = o.optString("wl", "");
                     d.craft = o.optBoolean("craft", false);
                     d.craftPct = o.optInt("craftp", 25);
+                    final JSONArray pl = o.optJSONArray("plans");
+                    if (pl != null) {
+                        for (int k = 0; k < pl.length(); k++) {
+                            final JSONObject po = pl.getJSONObject(k);
+                            d.plans.add(new long[]{po.optLong("n"), po.optLong("m"), po.optLong("p"), po.optLong("b")});
+                        }
+                    }
                     final JSONArray aa = o.optJSONArray("attrs");
                     if (aa != null) {
                         for (int k = 0; k < aa.length(); k++) {
@@ -2199,6 +2235,9 @@ public class ButterGramOffline {
                 m.craftAttr = o.optLong("craftAttr", 0);
                 m.paid = o.optLong("paid", 0);
                 m.chat = o.optLong("chat", 0);
+                m.aM = o.optLong("aM", 0);
+                m.aP = o.optLong("aP", 0);
+                m.aB = o.optLong("aB", 0);
                 myGifts.add(m);
             }
         } catch (Exception e) {
@@ -2231,6 +2270,16 @@ public class ButterGramOffline {
                 o.put("wl", d.wl);
                 o.put("craft", d.craft);
                 o.put("craftp", d.craftPct);
+                final JSONArray pl = new JSONArray();
+                for (long[] p : d.plans) {
+                    final JSONObject po = new JSONObject();
+                    po.put("n", p[0]);
+                    po.put("m", p[1]);
+                    po.put("p", p[2]);
+                    po.put("b", p[3]);
+                    pl.put(po);
+                }
+                o.put("plans", pl);
                 final JSONArray aa = new JSONArray();
                 for (Attr at : d.attrs) {
                     final JSONObject ao = new JSONObject();
@@ -2279,6 +2328,9 @@ public class ButterGramOffline {
                 o.put("craftAttr", m.craftAttr);
                 o.put("paid", m.paid);
                 o.put("chat", m.chat);
+                o.put("aM", m.aM);
+                o.put("aP", m.aP);
+                o.put("aB", m.aB);
                 arr.put(o);
             }
             prefs().edit().putString("mygifts", arr.toString()).apply();
@@ -3404,8 +3456,18 @@ public class ButterGramOffline {
                 if (ca.kind == 3 && ca.id == m.craftAttr) am = ca;
             }
         }
-        final Attr ap = pickAttr(d, 1, rr);
-        final Attr ab = pickAttr(d, 2, rr);
+        Attr ap = pickAttr(d, 1, rr);
+        Attr ab = pickAttr(d, 2, rr);
+        final Attr om = attrOfId(d, m.aM, 0);
+        if (om != null) am = om;
+        final Attr op = attrOfId(d, m.aP, 1);
+        if (op != null) ap = op;
+        if (m.aB > 0) {
+            final Attr ob = attrOfId(d, m.aB, 2);
+            if (ob != null) ab = ob;
+        } else if (m.aB < 0 && -m.aB - 1 < LIB_NAMES.length) {
+            ab = libAttr((int) (-m.aB - 1));
+        }
 
         g.attributes.add(modelAttr(account, d, am));
         g.attributes.add(patternAttr(account, d, ap));
@@ -6207,6 +6269,17 @@ public class ButterGramOffline {
                 aj.put(ao);
             }
             j.put("attrs", aj);
+            final JSONArray pj = new JSONArray();
+            for (long[] p : d.plans) {
+                final JSONObject po = new JSONObject();
+                po.put("num", p[0]);
+                po.put("m", p[1]);
+                po.put("p", p[2]);
+                po.put("b", p[3]);
+                pj.put(po);
+            }
+            j.put("plans", pj);
+            j.put("next", d.upgraded + 1);
             j.put("file", !d.file.isEmpty());
             g.put(j);
         }
@@ -6223,9 +6296,23 @@ public class ButterGramOffline {
             j.put("comment", m.comment);
             j.put("hidden", m.hidden);
             j.put("upgradable", !m.unique && d != null && d.upgrade > 0);
+            j.put("def", m.def);
+            j.put("aM", m.aM);
+            j.put("aP", m.aP);
+            j.put("aB", m.aB);
+            j.put("bd", Math.abs(m.bd) % LIB_NAMES.length);
             mine.put(j);
         }
         o.put("mine", mine);
+        final JSONArray lib = new JSONArray();
+        for (int k = 0; k < LIB_NAMES.length; k++) {
+            final JSONObject lo = new JSONObject();
+            lo.put("name", LIB_NAMES[k]);
+            lo.put("center", hexOf(LIB_CENTER[k] & 0xFFFFFF));
+            lo.put("edge", hexOf(LIB_EDGE[k] & 0xFFFFFF));
+            lib.put(lo);
+        }
+        o.put("lib", lib);
         final JSONArray b = new JSONArray();
         for (Badge x : badges) {
             final JSONObject j = new JSONObject();
@@ -6698,6 +6785,35 @@ public class ButterGramOffline {
                     prefs().edit().putString("txs", "[]").apply();
                     walletRefresh(account);
                     return "{\"ok\":true}";
+                case "/api/mine/attrs": {
+                    final MyGift m = myGiftByUid(in.getLong("uid"));
+                    if (m == null) return "{\"ok\":false,\"error\":\"нет подарка\"}";
+                    m.aM = in.optLong("m", 0);
+                    m.aP = in.optLong("p", 0);
+                    m.aB = in.optLong("b", 0);
+                    saveMyGifts();
+                    refreshGifts(account);
+                    log("attrs set for " + m.uid + " " + m.aM + "/" + m.aP + "/" + m.aB);
+                    return "{\"ok\":true}";
+                }
+                case "/api/plan/set": {
+                    final Def d = defById(in.getLong("id"));
+                    if (d == null) return "{\"ok\":false,\"error\":\"no gift\"}";
+                    final long num = in.optLong("num", 0);
+                    if (num <= 0) return "{\"ok\":false,\"error\":\"укажите номер\"}";
+                    d.plans.removeIf(p -> p[0] == num);
+                    d.plans.add(new long[]{num, in.optLong("m", 0), in.optLong("p", 0), in.optLong("b", 0)});
+                    saveDefs();
+                    return "{\"ok\":true}";
+                }
+                case "/api/plan/del": {
+                    final Def d = defById(in.getLong("id"));
+                    if (d == null) return "{\"ok\":false,\"error\":\"no gift\"}";
+                    final long num = in.optLong("num", 0);
+                    d.plans.removeIf(p -> p[0] == num);
+                    saveDefs();
+                    return "{\"ok\":true}";
+                }
                 case "/api/mine/upgrade": {
                     final MyGift m = myGiftByUid(in.getLong("uid"));
                     if (m == null || m.unique) return "{\"ok\":false,\"error\":\"нельзя улучшить\"}";
@@ -6712,6 +6828,7 @@ public class ButterGramOffline {
                         } else {
                             m.num = ud.upgraded;
                         }
+                        applyPlan(ud, m);
                         saveDefs();
                     }
                     saveMyGifts();
