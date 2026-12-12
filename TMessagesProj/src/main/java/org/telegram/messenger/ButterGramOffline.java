@@ -1472,6 +1472,9 @@ public class ButterGramOffline {
             if (d.auc || !canBuy(d)) {
                 throw new IllegalStateException("ERR:STARGIFT_INVALID");
             }
+            if (d.prem && !prefs().getBoolean("premium", false)) {
+                throw new IllegalStateException("ERR:PREMIUM_ACCOUNT_REQUIRED");
+            }
             if (d.supply > 0 && d.sold >= d.supply) {
                 throw new IllegalStateException("ERR:STARGIFT_USAGE_LIMITED");
             }
@@ -1521,7 +1524,6 @@ public class ButterGramOffline {
                     crossGift(account, d, mg, target);
                 }
             }
-            botSay(account, "Куплен подарок " + d.glyph + " " + d.title + " за " + cost + " ⭐" + (target == selfId() ? " — он в вашем профиле" : ""));
             final TLRPC.TL_payments_paymentResult pr = new TLRPC.TL_payments_paymentResult();
             final TLRPC.TL_updates upd = new TLRPC.TL_updates();
             upd.date = now();
@@ -1983,6 +1985,7 @@ public class ButterGramOffline {
         String wl = "";
         boolean craft;
         int craftPct = 25;
+        boolean prem;
         final ArrayList<Attr> attrs = new ArrayList<>();
         /** Planned looks for future upgrades: {number, model, pattern, backdrop} (attribute id + 1, 0 = random). */
         final ArrayList<long[]> plans = new ArrayList<>();
@@ -2166,6 +2169,7 @@ public class ButterGramOffline {
                     d.aucPer = o.optInt("aucp", 2);
                     d.aucMin = o.optLong("aucm", 50);
                     d.wl = o.optString("wl", "");
+                    d.prem = o.optBoolean("prem", false);
                     d.craft = o.optBoolean("craft", false);
                     d.craftPct = o.optInt("craftp", 25);
                     final JSONArray pl = o.optJSONArray("plans");
@@ -2293,6 +2297,7 @@ public class ButterGramOffline {
                 o.put("aucp", d.aucPer);
                 o.put("aucm", d.aucMin);
                 o.put("wl", d.wl);
+                o.put("prem", d.prem);
                 o.put("craft", d.craft);
                 o.put("craftp", d.craftPct);
                 final JSONArray pl = new JSONArray();
@@ -3445,6 +3450,7 @@ public class ButterGramOffline {
         g.title = d.title;
         g.sticker = makeDoc(account, d.id, d.glyph, false, d.file);
         g.stars = d.price;
+        g.require_premium = d.prem;
         g.convert_stars = Math.max(1, d.price * 8 / 10);
         if (d.upgrade > 0) {
             g.can_upgrade = true;
@@ -4561,6 +4567,10 @@ public class ButterGramOffline {
             if (l.isEmpty()) throw new IllegalStateException("ERR:STARGIFT_SLUG_INVALID");
             final TL_stars.TL_payments_uniqueStarGift r = new TL_stars.TL_payments_uniqueStarGift();
             r.gift = uniqueFor(account, l.get(0));
+            if (l.get(0).m.unsaved && l.get(0).owner != selfId()) {
+                r.gift.owner_id = null;
+                r.gift.owner_name = prefsOf(l.get(0).owner).getString("name", "");
+            }
             addUsers(r.users, account);
             return r;
         }
@@ -6282,12 +6292,47 @@ public class ButterGramOffline {
         return !t.isEmpty() && t.equals(k);
     }
 
+    private static final java.util.HashMap<String, String> thumbCache = new java.util.HashMap<>();
+
+    private static synchronized String thumbOf(String path) {
+        try {
+            final File tf = new File(path);
+            if (!tf.exists()) return null;
+            final String key = path + tf.lastModified();
+            final String hit = thumbCache.get(key);
+            if (hit != null) return hit;
+            Bitmap bm;
+            if (path.toLowerCase().endsWith(".tgs")) {
+                final org.telegram.ui.Components.RLottieNative n = org.telegram.ui.Components.RLottieNative.createFromFile(path);
+                if (n == null) return null;
+                bm = Bitmap.createBitmap(160, 160, Bitmap.Config.ARGB_8888);
+                n.getFrame(0, bm, true);
+                n.recycle();
+            } else {
+                final Bitmap src = android.graphics.BitmapFactory.decodeFile(path);
+                if (src == null) return null;
+                bm = Bitmap.createScaledBitmap(src, 160, 160, true);
+            }
+            final java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            bm.compress(Bitmap.CompressFormat.PNG, 100, bo);
+            final String out = "data:image/png;base64," + android.util.Base64.encodeToString(bo.toByteArray(), android.util.Base64.NO_WRAP);
+            thumbCache.put(key, out);
+            return out;
+        } catch (Throwable t) {
+            FileLog.e(t);
+            return null;
+        }
+    }
+
     private static void refreshShop(int account) {
         AndroidUtilities.runOnUIThread(() -> {
-            try {
-                StarsController.getInstance(account).invalidateStarGifts();
-            } catch (Throwable t) {
-                FileLog.e(t);
+            for (int a = 0; a < 10; a++) {
+                if (a != account && slotId(a) < 0) continue;
+                try {
+                    StarsController.getInstance(a).invalidateStarGifts();
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                }
             }
         });
     }
@@ -6349,6 +6394,7 @@ public class ButterGramOffline {
             j.put("glyph", d.glyph);
             j.put("upgrade", d.upgrade);
             j.put("wl", d.wl);
+            j.put("prem", d.prem);
             j.put("craft", d.craft);
             j.put("craftPct", d.craftPct);
             if (d.auc) {
@@ -6484,6 +6530,29 @@ public class ButterGramOffline {
             if (path.equals("/api/state")) {
                 return stateJson().toString();
             }
+            if (path.equals("/api/thumb")) {
+                String tk = "", tp = null;
+                long tid = 0, ta = -1;
+                if (query != null) {
+                    for (String kv : query.split("&")) {
+                        final int i = kv.indexOf('=');
+                        if (i <= 0) continue;
+                        final String kk = kv.substring(0, i), vv = kv.substring(i + 1);
+                        if (kk.equals("kind")) tk = vv;
+                        else if (kk.equals("id")) tid = Long.parseLong(vv);
+                        else if (kk.equals("aid")) ta = Long.parseLong(vv);
+                    }
+                }
+                final Def td = defById(tid);
+                if (td != null) {
+                    if (tk.equals("gift")) tp = td.file;
+                    else {
+                        for (Attr at : td.attrs) if (at.id == ta) tp = at.file;
+                    }
+                }
+                final String png = tp == null || tp.isEmpty() ? null : thumbOf(tp);
+                return png == null ? "{\"ok\":true,\"png\":\"\"}" : "{\"ok\":true,\"png\":\"" + png + "\"}";
+            }
             if (path.equals("/api/file")) {
                 final java.util.Map<String, String> q = new java.util.HashMap<>();
                 if (query != null) {
@@ -6569,6 +6638,7 @@ public class ButterGramOffline {
                     d.price = Math.max(1, in.optLong("price", d.price));
                     d.upgrade = Math.max(0, in.optLong("upgrade", d.upgrade));
                     d.wl = in.optString("wl", d.wl).replaceAll("[^0-9,]", "");
+                    d.prem = in.optBoolean("prem", d.prem);
                     d.craft = in.optBoolean("craft", d.craft);
                     d.craftPct = Math.max(1, Math.min(90, in.optInt("craftPct", d.craftPct)));
                     final String gl = in.optString("glyph", d.glyph).trim();
