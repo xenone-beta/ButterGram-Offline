@@ -540,6 +540,15 @@ public class ButterGramOffline {
                 mm.document = uploadedDoc(r);
                 m.media = mm;
                 m.flags |= 512;
+            } else if (r.mkind.equals("sticker")) {
+                final Pack bpk = packOfItem(r.mid);
+                if (bpk != null) {
+                    final TLRPC.TL_messageMediaDocument sm = new TLRPC.TL_messageMediaDocument();
+                    sm.flags = 1;
+                    sm.document = packDoc(acc(), bpk, itemOf(bpk, r.mid));
+                    m.media = sm;
+                    m.flags |= 512;
+                }
             } else if (r.mkind.equals("photo")) {
                 final TLRPC.TL_messageMediaPhoto mm = new TLRPC.TL_messageMediaPhoto();
                 mm.flags = 1;
@@ -841,6 +850,10 @@ public class ButterGramOffline {
         offersTick(account);
         final String name = req.getClass().getSimpleName();
 
+        final TLObject stkRes = answerStickers(account, req);
+        if (stkRes != null) {
+            return stkRes;
+        }
         final TLObject chatRes = answerChat(account, req);
         if (chatRes != null) {
             return chatRes;
@@ -915,6 +928,7 @@ public class ButterGramOffline {
                 peers.add(SYS_ID);
                 peers.add(BOT_ID);
                 peers.add(FATHER_ID);
+                peers.add(STICKERS_ID);
                 for (Person pp : persons) {
                     peers.add(pp.id);
                 }
@@ -1005,6 +1019,7 @@ public class ButterGramOffline {
         if (req instanceof TLRPC.TL_messages_sendMedia) {
             final TLRPC.TL_messages_sendMedia q = (TLRPC.TL_messages_sendMedia) req;
             final long to = toId(q.peer);
+            checkPost(to);
             final Rec mine = mediaRec(to, q.media, q.message);
             if (to < 0) {
                 return chanSent(account, mine, q.random_id);
@@ -1050,6 +1065,7 @@ public class ButterGramOffline {
         if (req instanceof TLRPC.TL_messages_sendMessage) {
             final TLRPC.TL_messages_sendMessage q = (TLRPC.TL_messages_sendMessage) req;
             final long to = toId(q.peer);
+            checkPost(to);
             final Rec mine = add(to, true, q.message == null ? "" : q.message);
             if (to < 0) {
                 return chanSent(account, mine, q.random_id);
@@ -1070,6 +1086,8 @@ public class ButterGramOffline {
                 handleCommand(account, mine.text);
             } else if (to == FATHER_ID) {
                 fatherCommand(account, mine.text);
+            } else if (to == STICKERS_ID) {
+                stickersCommand(account, mine.text);
             } else if (personById(to) != null) {
                 personReply(account, personById(to), mine.text);
             } else if (isOtherProfile(to)) {
@@ -1114,6 +1132,8 @@ public class ButterGramOffline {
                 f.about = "Служебные уведомления Telegram";
             } else if (uid == FATHER_ID) {
                 f.about = "BotFather — бот, который помогает создавать и настраивать ботов.";
+            } else if (uid == STICKERS_ID) {
+                f.about = "Создание наборов стикеров и эмодзи. Напишите /newpack или /newemojipack.";
             } else if (pp != null) {
                 f.about = pp.about;
             } else if (isOtherProfile(uid)) {
@@ -1168,6 +1188,7 @@ public class ButterGramOffline {
             final ArrayList<Long> ids = new ArrayList<>();
             ids.add(BOT_ID);
             ids.add(FATHER_ID);
+            ids.add(STICKERS_ID);
             for (Person pp : persons) {
                 ids.add(pp.id);
             }
@@ -1218,6 +1239,7 @@ public class ButterGramOffline {
             final ArrayList<Long> ids = new ArrayList<>();
             ids.add(BOT_ID);
             ids.add(FATHER_ID);
+            ids.add(STICKERS_ID);
             for (Person pp : persons) {
                 ids.add(pp.id);
             }
@@ -3335,6 +3357,8 @@ public class ButterGramOffline {
         for (Badge b : badges) {
             if (b.id == id) return makeDoc(account, b.id, b.glyph, false, b.file);
         }
+        final Pack epk = packOfItem(id);
+        if (epk != null) return packDoc(account, epk, itemOf(epk, id));
         return makeDoc(account, id, "⭐", false, null);
     }
 
@@ -4639,8 +4663,74 @@ public class ButterGramOffline {
             final ArrayList<Found> l = findAll(null, q.gift_id, true);
             java.util.Collections.sort(l, (x, y) -> q.sort_by_num ? Integer.compare(x.m.num, y.m.num) : Long.compare(priceKey(x.m), priceKey(y.m)));
             final TL_stars.resaleStarGifts r = new TL_stars.resaleStarGifts();
-            for (Found f : l) r.gifts.add(uniqueFor(account, f));
+            final java.util.HashSet<Long> fModel = new java.util.HashSet<>(), fPat = new java.util.HashSet<>();
+            final java.util.HashSet<Integer> fBd = new java.util.HashSet<>();
+            for (TL_stars.StarGiftAttributeId fa : q.attributes) {
+                if (fa instanceof TL_stars.starGiftAttributeIdModel) fModel.add(fa.document_id);
+                else if (fa instanceof TL_stars.starGiftAttributeIdPattern) fPat.add(fa.document_id);
+                else if (fa instanceof TL_stars.starGiftAttributeIdBackdrop) fBd.add(fa.backdrop_id);
+            }
+            final java.util.LinkedHashMap<Long, TL_stars.starGiftAttributeModel> allM = new java.util.LinkedHashMap<>();
+            final java.util.LinkedHashMap<Long, TL_stars.starGiftAttributePattern> allP = new java.util.LinkedHashMap<>();
+            final java.util.LinkedHashMap<Integer, TL_stars.starGiftAttributeBackdrop> allB = new java.util.LinkedHashMap<>();
+            final java.util.HashMap<String, Integer> cnt = new java.util.HashMap<>();
+            for (Found f : l) {
+                final TL_stars.TL_starGiftUnique ug = uniqueFor(account, f);
+                long gm = 0, gp = 0;
+                int gb = Integer.MIN_VALUE;
+                for (TL_stars.StarGiftAttribute at : ug.attributes) {
+                    if (at instanceof TL_stars.starGiftAttributeModel) {
+                        gm = ((TL_stars.starGiftAttributeModel) at).document.id;
+                        allM.put(gm, (TL_stars.starGiftAttributeModel) at);
+                    } else if (at instanceof TL_stars.starGiftAttributePattern) {
+                        gp = ((TL_stars.starGiftAttributePattern) at).document.id;
+                        allP.put(gp, (TL_stars.starGiftAttributePattern) at);
+                    } else if (at instanceof TL_stars.starGiftAttributeBackdrop) {
+                        gb = ((TL_stars.starGiftAttributeBackdrop) at).backdrop_id;
+                        allB.put(gb, (TL_stars.starGiftAttributeBackdrop) at);
+                    }
+                }
+                cnt.merge("m" + gm, 1, Integer::sum);
+                cnt.merge("p" + gp, 1, Integer::sum);
+                cnt.merge("b" + gb, 1, Integer::sum);
+                if (!fModel.isEmpty() && !fModel.contains(gm)) continue;
+                if (!fPat.isEmpty() && !fPat.contains(gp)) continue;
+                if (!fBd.isEmpty() && !fBd.contains(gb)) continue;
+                r.gifts.add(ug);
+            }
             r.count = r.gifts.size();
+            r.attributes.addAll(allM.values());
+            r.attributes.addAll(allP.values());
+            r.attributes.addAll(allB.values());
+            long ah = 17;
+            for (Long k : allM.keySet()) ah = ah * 31 + k;
+            for (Long k : allP.keySet()) ah = ah * 31 + k;
+            for (Integer k : allB.keySet()) ah = ah * 31 + k;
+            r.attributes_hash = ah;
+            for (Long k : allM.keySet()) {
+                final TL_stars.starGiftAttributeCounter ct = new TL_stars.starGiftAttributeCounter();
+                final TL_stars.starGiftAttributeIdModel ci = new TL_stars.starGiftAttributeIdModel();
+                ci.document_id = k;
+                ct.attribute = ci;
+                ct.count = cnt.getOrDefault("m" + k, 0);
+                r.counters.add(ct);
+            }
+            for (Long k : allP.keySet()) {
+                final TL_stars.starGiftAttributeCounter ct = new TL_stars.starGiftAttributeCounter();
+                final TL_stars.starGiftAttributeIdPattern ci = new TL_stars.starGiftAttributeIdPattern();
+                ci.document_id = k;
+                ct.attribute = ci;
+                ct.count = cnt.getOrDefault("p" + k, 0);
+                r.counters.add(ct);
+            }
+            for (Integer k : allB.keySet()) {
+                final TL_stars.starGiftAttributeCounter ct = new TL_stars.starGiftAttributeCounter();
+                final TL_stars.starGiftAttributeIdBackdrop ci = new TL_stars.starGiftAttributeIdBackdrop();
+                ci.backdrop_id = k;
+                ct.attribute = ci;
+                ct.count = cnt.getOrDefault("b" + k, 0);
+                r.counters.add(ct);
+            }
             addUsers(r.users, account);
             return r;
         }
@@ -4774,6 +4864,49 @@ public class ButterGramOffline {
         int date;
         int pts = 1;
         final ArrayList<Long> members = new ArrayList<>();
+        final ArrayList<Long> admins = new ArrayList<>();
+    }
+
+    private static boolean isAdmin(Chat c, long pid) {
+        return c.owner == pid || c.admins.contains(pid);
+    }
+
+    private static TLRPC.TL_chatAdminRights rightsFor(Chat c, long pid) {
+        final TLRPC.TL_chatAdminRights r = fullRights();
+        if (c.owner != pid) {
+            r.add_admins = false;
+            r.change_info = false;
+        }
+        return r;
+    }
+
+    private static void checkPost(long to) {
+        if (to >= 0) return;
+        final Chat c = chatById(-to);
+        if (c != null && c.broadcast && !isAdmin(c, selfId())) {
+            throw new IllegalStateException("ERR:CHAT_WRITE_FORBIDDEN");
+        }
+    }
+
+    /** Sends the up to date channel object to another logged-in profile (rights, title...). */
+    private static void pushTo(int account, Chat c, long q) {
+        if (!isOtherProfile(q)) return;
+        Utilities.stageQueue.postRunnable(() -> {
+            synchronized (ButterGramOffline.class) {
+                try {
+                    enterProfile(q);
+                    final int slot = slotOf(q);
+                    if (slot >= 0) {
+                        final TLRPC.TL_updates upd = chatUpdates(c, null, slot);
+                        Utilities.stageQueue.postRunnable(() -> MessagesController.getInstance(slot).processUpdates(upd, false));
+                    }
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                } finally {
+                    enter(account);
+                }
+            }
+        }, 200);
     }
 
     private static final java.util.concurrent.CopyOnWriteArrayList<Chat> chats = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -4797,6 +4930,10 @@ public class ButterGramOffline {
                 if (ma != null) {
                     for (int k = 0; k < ma.length(); k++) c.members.add(ma.getLong(k));
                 }
+                final JSONArray aa = o.optJSONArray("admins");
+                if (aa != null) {
+                    for (int k = 0; k < aa.length(); k++) c.admins.add(aa.getLong(k));
+                }
                 out.add(c);
             }
         } catch (Exception e) {
@@ -4818,6 +4955,9 @@ public class ButterGramOffline {
         final JSONArray ma = new JSONArray();
         for (long m : c.members) ma.put(m);
         o.put("members", ma);
+        final JSONArray aa = new JSONArray();
+        for (long m : c.admins) aa.put(m);
+        o.put("admins", aa);
         return o;
     }
 
@@ -4961,14 +5101,16 @@ public class ButterGramOffline {
         ch.flags |= 1 << 13;
         ch.title = c.title;
         ch.date = c.date;
-        ch.creator = true;
+        ch.creator = c.owner == selfId();
         ch.broadcast = c.broadcast;
         ch.megagroup = !c.broadcast;
         ch.photo = chatPhotoOf(-c.id);
         ch.participants_count = 1 + c.members.size();
         ch.flags |= 1 << 17;
-        ch.admin_rights = fullRights();
-        ch.flags |= 1 << 14;
+        if (isAdmin(c, selfId())) {
+            ch.admin_rights = rightsFor(c, selfId());
+            ch.flags |= 1 << 14;
+        }
         ch.bot_verification_icon = verIconOf(-c.id);
         if (ch.bot_verification_icon != 0) ch.flags2 |= 1 << 13;
         if (!c.username.isEmpty()) {
@@ -5129,13 +5271,13 @@ public class ButterGramOffline {
         f.id = c.id;
         f.about = c.about == null ? "" : c.about;
         f.participants_count = 1 + c.members.size();
-        f.admins_count = 1;
+        f.admins_count = 1 + c.admins.size();
         f.flags |= 1 | 2;
         f.can_view_participants = true;
-        f.can_set_username = true;
+        f.can_set_username = c.owner == selfId();
         f.bot_verification = verOf(-c.id);
         if (f.bot_verification != null) f.flags2 |= (1 << 17);
-        f.can_delete_channel = true;
+        f.can_delete_channel = c.owner == selfId();
         if (c.broadcast) {
             f.stargifts_available = true;
             f.stargifts_count = chatGiftCount(-c.id);
@@ -5154,17 +5296,36 @@ public class ButterGramOffline {
         return r;
     }
 
+    private static TLRPC.ChannelParticipant participantOf(Chat c, long uid) {
+        final TLRPC.ChannelParticipant p;
+        if (uid == c.owner) {
+            final TLRPC.TL_channelParticipantCreator cr = new TLRPC.TL_channelParticipantCreator();
+            cr.admin_rights = fullRights();
+            p = cr;
+        } else if (c.admins.contains(uid)) {
+            final TLRPC.TL_channelParticipantAdmin ad = new TLRPC.TL_channelParticipantAdmin();
+            ad.admin_rights = rightsFor(c, uid);
+            ad.promoted_by = c.owner;
+            ad.can_edit = c.owner == selfId();
+            ad.flags |= 1;
+            p = ad;
+        } else {
+            p = new TLRPC.TL_channelParticipant();
+        }
+        p.user_id = uid;
+        p.peer = peer(uid);
+        p.date = c.date;
+        return p;
+    }
+
     private static TLObject participants(int account, Chat c) {
         final TLRPC.TL_channels_channelParticipants r = new TLRPC.TL_channels_channelParticipants();
-        final TLRPC.TL_channelParticipantCreator cr = new TLRPC.TL_channelParticipantCreator();
-        cr.user_id = selfId();
-        cr.admin_rights = fullRights();
-        r.participants.add(cr);
+        r.participants.add(participantOf(c, c.owner));
+        for (long m : c.admins) {
+            if (m != c.owner) r.participants.add(participantOf(c, m));
+        }
         for (long m : c.members) {
-            final TLRPC.TL_channelParticipant p = new TLRPC.TL_channelParticipant();
-            p.user_id = m;
-            p.date = c.date;
-            r.participants.add(p);
+            if (m != c.owner && !c.admins.contains(m)) r.participants.add(participantOf(c, m));
         }
         r.count = r.participants.size();
         r.chats.add(channelOf(c));
@@ -5273,17 +5434,8 @@ public class ButterGramOffline {
             if (c == null) throw new IllegalStateException("ERR:CHANNEL_INVALID");
             final TLRPC.TL_channels_channelParticipant r = new TLRPC.TL_channels_channelParticipant();
             final long uid = toId(q.participant);
-            if (uid == selfId()) {
-                final TLRPC.TL_channelParticipantCreator cr = new TLRPC.TL_channelParticipantCreator();
-                cr.user_id = selfId();
-                cr.admin_rights = fullRights();
-                r.participant = cr;
-            } else {
-                final TLRPC.TL_channelParticipant p = new TLRPC.TL_channelParticipant();
-                p.user_id = uid;
-                p.date = c.date;
-                r.participant = p;
-            }
+            if (!sees(c, uid)) throw new IllegalStateException("ERR:USER_NOT_PARTICIPANT");
+            r.participant = participantOf(c, uid);
             r.chats.add(channelOf(c));
             addUsers(r.users, account);
             return r;
@@ -5334,14 +5486,49 @@ public class ButterGramOffline {
             final TLRPC.TL_channels_inviteToChannel q = (TLRPC.TL_channels_inviteToChannel) req;
             final Chat c = chatById(channelIdOf(q.channel));
             if (c == null) throw new IllegalStateException("ERR:CHANNEL_INVALID");
+            if (c.broadcast && !isAdmin(c, selfId())) throw new IllegalStateException("ERR:CHAT_ADMIN_REQUIRED");
             for (TLRPC.InputUser iu : q.users) {
-                if (iu instanceof TLRPC.TL_inputUser && iu.user_id != selfId() && !c.members.contains(iu.user_id)) c.members.add(iu.user_id);
+                if (iu instanceof TLRPC.TL_inputUser && iu.user_id != selfId() && iu.user_id != c.owner && !c.members.contains(iu.user_id)) c.members.add(iu.user_id);
             }
             saveChats();
             for (long mm : c.members) notifyMember(account, c, mm);
             final TLRPC.TL_messages_invitedUsers r = new TLRPC.TL_messages_invitedUsers();
             r.updates = chatUpdates(c, null, account);
             return r;
+        }
+        if (req instanceof TLRPC.TL_channels_editAdmin) {
+            final TLRPC.TL_channels_editAdmin q = (TLRPC.TL_channels_editAdmin) req;
+            final Chat c = chatById(channelIdOf(q.channel));
+            if (c == null) throw new IllegalStateException("ERR:CHANNEL_INVALID");
+            if (c.owner != selfId()) throw new IllegalStateException("ERR:CHAT_ADMIN_REQUIRED");
+            final long uid = q.user_id instanceof TLRPC.TL_inputUser ? q.user_id.user_id : 0;
+            if (uid == 0 || uid == c.owner) throw new IllegalStateException("ERR:USER_ID_INVALID");
+            final TLRPC.TL_chatAdminRights ar = q.admin_rights;
+            final boolean on = ar != null && (ar.change_info || ar.post_messages || ar.edit_messages || ar.delete_messages || ar.ban_users || ar.invite_users || ar.pin_messages || ar.add_admins || ar.manage_call || ar.anonymous);
+            if (on) {
+                if (!c.members.contains(uid)) c.members.add(uid);
+                if (!c.admins.contains(uid)) c.admins.add(uid);
+            } else {
+                c.admins.remove(Long.valueOf(uid));
+            }
+            saveChats();
+            putGlobal(c);
+            pushTo(account, c, uid);
+            return chatUpdates(c, null, account);
+        }
+        if (req instanceof TLRPC.TL_channels_editBanned) {
+            final TLRPC.TL_channels_editBanned q = (TLRPC.TL_channels_editBanned) req;
+            final Chat c = chatById(channelIdOf(q.channel));
+            if (c == null) throw new IllegalStateException("ERR:CHANNEL_INVALID");
+            if (!isAdmin(c, selfId())) throw new IllegalStateException("ERR:CHAT_ADMIN_REQUIRED");
+            final long uid = toId(q.participant);
+            if (uid != c.owner && q.banned_rights != null && q.banned_rights.view_messages) {
+                c.members.remove(Long.valueOf(uid));
+                c.admins.remove(Long.valueOf(uid));
+                saveChats();
+                putGlobal(c);
+            }
+            return chatUpdates(c, null, account);
         }
         if (req instanceof TLRPC.TL_channels_joinChannel) {
             Chat c = chatById(channelIdOf(((TLRPC.TL_channels_joinChannel) req).channel));
@@ -6225,6 +6412,21 @@ public class ButterGramOffline {
     }
 
     private static Rec mediaRec(long to, TLRPC.InputMedia media, String caption) {
+        if (media instanceof TLRPC.TL_inputMediaDocument && ((TLRPC.TL_inputMediaDocument) media).id != null) {
+            final long did = ((TLRPC.TL_inputMediaDocument) media).id.id;
+            final Pack spk = packOfItem(did);
+            if (spk != null) {
+                final PackItem sit = itemOf(spk, did);
+                final Rec sr = add(to, true, caption == null ? "" : caption);
+                sr.mkind = "sticker";
+                sr.mid = did;
+                sr.mpath = sit.file;
+                sr.mname = sit.alt;
+                sr.mmime = "image/webp";
+                save();
+                return sr;
+            }
+        }
         String fname = "file";
         File got = null;
         final TLRPC.InputFile inf = media == null ? null : media.file;
@@ -6270,6 +6472,13 @@ public class ButterGramOffline {
     private static void afterMedia(int account, Rec rec) {
         if (isOtherProfile(rec.peer)) {
             crossSend(account, rec);
+            return;
+        }
+        if (rec.mkind.equals("sticker")) {
+            return;
+        }
+        if (rec.peer == STICKERS_ID && !rec.mpath.isEmpty()) {
+            stickersFile(account, new File(rec.mpath), rec.mkind.equals("photo") ? "photo.png" : rec.mname);
             return;
         }
         if (rec.peer != BOT_ID || rec.mpath.isEmpty()) {
@@ -7236,6 +7445,7 @@ public class ButterGramOffline {
         if (id == BOT_ID) return bot();
         if (id == SYS_ID) return sysUser();
         if (id == FATHER_ID) return fatherUser();
+        if (id == STICKERS_ID) return stickersUser();
         final Person p = personById(id);
         if (p != null) return personUser(p);
         if (isOtherProfile(id)) return localUser(id);
@@ -7390,6 +7600,450 @@ public class ButterGramOffline {
             final Rec r = add(peerId, false, text);
             deliver(account, r, true);
         }, delay);
+    }
+
+    // ---------------------------------------------------------------- @stickers bot and sticker / emoji packs
+
+    private static final long STICKERS_ID = 8100000001L;
+
+    private static final class PackItem {
+        long id;
+        String file = "";
+        String alt = "😀";
+    }
+
+    private static final class Pack {
+        long id;
+        String title = "";
+        String shortName = "";
+        boolean emoji;
+        long owner;
+        int ver = 1;
+        final ArrayList<PackItem> items = new ArrayList<>();
+    }
+
+    private static final java.util.concurrent.CopyOnWriteArrayList<Pack> packs = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private static String packsRaw = null;
+
+    private static void loadPacks() {
+        final String raw = world().getString("packs", "[]");
+        if (raw.equals(packsRaw)) return;
+        packsRaw = raw;
+        packs.clear();
+        try {
+            final JSONArray a = new JSONArray(raw);
+            for (int i = 0; i < a.length(); i++) {
+                final JSONObject o = a.getJSONObject(i);
+                final Pack p = new Pack();
+                p.id = o.getLong("id");
+                p.title = o.optString("title", "");
+                p.shortName = o.optString("short", "");
+                p.emoji = o.optBoolean("emoji", false);
+                p.owner = o.optLong("owner", 0);
+                p.ver = o.optInt("ver", 1);
+                final JSONArray ia = o.optJSONArray("items");
+                if (ia != null) {
+                    for (int k = 0; k < ia.length(); k++) {
+                        final JSONObject io = ia.getJSONObject(k);
+                        final PackItem it = new PackItem();
+                        it.id = io.getLong("id");
+                        it.file = io.optString("file", "");
+                        it.alt = io.optString("alt", "😀");
+                        p.items.add(it);
+                    }
+                }
+                packs.add(p);
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static void savePacks() {
+        try {
+            final JSONArray a = new JSONArray();
+            for (Pack p : packs) {
+                final JSONObject o = new JSONObject();
+                o.put("id", p.id);
+                o.put("title", p.title);
+                o.put("short", p.shortName);
+                o.put("emoji", p.emoji);
+                o.put("owner", p.owner);
+                o.put("ver", p.ver);
+                final JSONArray ia = new JSONArray();
+                for (PackItem it : p.items) {
+                    final JSONObject io = new JSONObject();
+                    io.put("id", it.id);
+                    io.put("file", it.file);
+                    io.put("alt", it.alt);
+                    ia.put(io);
+                }
+                o.put("items", ia);
+                a.put(o);
+            }
+            final String raw = a.toString();
+            world().edit().putString("packs", raw).apply();
+            packsRaw = raw;
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static Pack packById(long id) {
+        loadPacks();
+        for (Pack p : packs) if (p.id == id) return p;
+        return null;
+    }
+
+    private static Pack packByShort(String sn) {
+        loadPacks();
+        if (sn == null) return null;
+        for (Pack p : packs) if (p.shortName.equalsIgnoreCase(sn)) return p;
+        return null;
+    }
+
+    private static Pack packOfItem(long itemId) {
+        loadPacks();
+        for (Pack p : packs) {
+            for (PackItem it : p.items) if (it.id == itemId) return p;
+        }
+        return null;
+    }
+
+    private static PackItem itemOf(Pack p, long itemId) {
+        for (PackItem it : p.items) if (it.id == itemId) return it;
+        return null;
+    }
+
+    private static ArrayList<Long> instPacks() {
+        final ArrayList<Long> out = new ArrayList<>();
+        try {
+            final JSONArray a = new JSONArray(prefs().getString("pk_inst", "[]"));
+            for (int i = 0; i < a.length(); i++) out.add(a.getLong(i));
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private static void setInstPacks(ArrayList<Long> l) {
+        final JSONArray a = new JSONArray();
+        for (long x : l) a.put(x);
+        prefs().edit().putString("pk_inst", a.toString()).apply();
+    }
+
+    private static long nextStickerId() {
+        final long n = world().getLong("stk_counter", 0) + 1;
+        world().edit().putLong("stk_counter", n).apply();
+        return n;
+    }
+
+    private static TLRPC.TL_document packDoc(int account, Pack p, PackItem it) {
+        final TLRPC.TL_document d = makeDoc(account, it.id, it.alt, false, it.file);
+        for (int i = d.attributes.size() - 1; i >= 0; i--) {
+            final TLRPC.DocumentAttribute a = d.attributes.get(i);
+            if (a instanceof TLRPC.TL_documentAttributeSticker || a instanceof TLRPC.TL_documentAttributeCustomEmoji) d.attributes.remove(i);
+        }
+        final TLRPC.TL_inputStickerSetID ss = new TLRPC.TL_inputStickerSetID();
+        ss.id = p.id;
+        ss.access_hash = 1;
+        if (p.emoji) {
+            final TLRPC.TL_documentAttributeCustomEmoji ce = new TLRPC.TL_documentAttributeCustomEmoji();
+            ce.alt = it.alt;
+            ce.stickerset = ss;
+            ce.free = true;
+            d.attributes.add(ce);
+        } else {
+            final TLRPC.TL_documentAttributeSticker st = new TLRPC.TL_documentAttributeSticker();
+            st.alt = it.alt;
+            st.stickerset = ss;
+            d.attributes.add(st);
+        }
+        return d;
+    }
+
+    private static TLRPC.TL_stickerSet setObj(Pack p) {
+        final TLRPC.TL_stickerSet s = new TLRPC.TL_stickerSet();
+        s.id = p.id;
+        s.access_hash = 1;
+        s.title = p.title;
+        s.short_name = p.shortName;
+        s.count = p.items.size();
+        s.hash = p.ver;
+        s.emojis = p.emoji;
+        if (instPacks().contains(p.id)) {
+            s.flags |= 1;
+            s.installed_date = now();
+        }
+        if (!p.items.isEmpty()) {
+            s.thumb_document_id = p.items.get(0).id;
+            s.flags |= 1 << 8;
+        }
+        return s;
+    }
+
+    private static TLObject stickerSetOf(int account, Pack p) {
+        final TLRPC.TL_messages_stickerSet r = new TLRPC.TL_messages_stickerSet();
+        r.set = setObj(p);
+        final java.util.LinkedHashMap<String, TLRPC.TL_stickerPack> by = new java.util.LinkedHashMap<>();
+        for (PackItem it : p.items) {
+            r.documents.add(packDoc(account, p, it));
+            TLRPC.TL_stickerPack sp = by.get(it.alt);
+            if (sp == null) {
+                sp = new TLRPC.TL_stickerPack();
+                sp.emoticon = it.alt;
+                by.put(it.alt, sp);
+            }
+            sp.documents.add(it.id);
+        }
+        r.packs.addAll(by.values());
+        return r;
+    }
+
+    private static TLObject allStickersOf(boolean emoji, long qhash) {
+        loadPacks();
+        final TLRPC.TL_messages_allStickers r = new TLRPC.TL_messages_allStickers();
+        long h = 7;
+        for (long id : instPacks()) {
+            final Pack p = packById(id);
+            if (p == null || p.emoji != emoji) continue;
+            r.sets.add(setObj(p));
+            h = h * 31 + p.id + p.ver;
+        }
+        if (h == 0) h = 1;
+        if (qhash != 0 && qhash == h) return new TLRPC.TL_messages_allStickersNotModified();
+        r.hash2 = h;
+        return r;
+    }
+
+    private static TLObject answerStickers(int account, TLObject req) {
+        if (req instanceof TLRPC.TL_messages_getStickerSet) {
+            final TLRPC.InputStickerSet is = ((TLRPC.TL_messages_getStickerSet) req).stickerset;
+            Pack p = null;
+            if (is instanceof TLRPC.TL_inputStickerSetShortName) p = packByShort(is.short_name);
+            else if (is instanceof TLRPC.TL_inputStickerSetID) p = packById(is.id);
+            return p == null ? null : stickerSetOf(account, p);
+        }
+        if (req instanceof TLRPC.TL_messages_getAllStickers) {
+            return allStickersOf(false, ((TLRPC.TL_messages_getAllStickers) req).hash);
+        }
+        if (req instanceof TLRPC.TL_messages_getEmojiStickers) {
+            return allStickersOf(true, ((TLRPC.TL_messages_getEmojiStickers) req).hash);
+        }
+        if (req instanceof TLRPC.TL_messages_installStickerSet) {
+            final TLRPC.InputStickerSet is = ((TLRPC.TL_messages_installStickerSet) req).stickerset;
+            Pack p = null;
+            if (is instanceof TLRPC.TL_inputStickerSetShortName) p = packByShort(is.short_name);
+            else if (is instanceof TLRPC.TL_inputStickerSetID) p = packById(is.id);
+            if (p == null) return null;
+            final ArrayList<Long> l = instPacks();
+            if (!l.contains(p.id)) l.add(0, p.id);
+            setInstPacks(l);
+            return new TLRPC.TL_messages_stickerSetInstallResultSuccess();
+        }
+        if (req instanceof TLRPC.TL_messages_uninstallStickerSet) {
+            final TLRPC.InputStickerSet is = ((TLRPC.TL_messages_uninstallStickerSet) req).stickerset;
+            Pack p = null;
+            if (is instanceof TLRPC.TL_inputStickerSetShortName) p = packByShort(is.short_name);
+            else if (is instanceof TLRPC.TL_inputStickerSetID) p = packById(is.id);
+            if (p == null) return null;
+            final ArrayList<Long> l = instPacks();
+            l.remove(Long.valueOf(p.id));
+            setInstPacks(l);
+            return new TLRPC.TL_boolTrue();
+        }
+        return null;
+    }
+
+    private static TLRPC.TL_user stickersUser() {
+        final TLRPC.TL_user u = new TLRPC.TL_user();
+        u.id = STICKERS_ID;
+        u.access_hash = 1;
+        u.first_name = "Stickers";
+        u.username = "stickers";
+        u.bot = true;
+        u.bot_nochats = true;
+        u.bot_info_version = 1;
+        u.verified = true;
+        u.contact = true;
+        u.status = new TLRPC.TL_userStatusRecently();
+        fixFlags(u);
+        return u;
+    }
+
+    private static String stState = "";
+    private static String stTitle = "";
+    private static boolean stEmoji;
+    private static Pack stEdit;
+    private static String stFile = "";
+    private static final ArrayList<PackItem> stItems = new ArrayList<>();
+
+    private static void stSay(int account, String text) {
+        say(account, STICKERS_ID, text, 400);
+    }
+
+    private static void stReset() {
+        stState = "";
+        stTitle = "";
+        stEdit = null;
+        stFile = "";
+        stItems.clear();
+    }
+
+    private static void stAddItem(String alt) {
+        final PackItem it = new PackItem();
+        it.id = 9100000000000L + nextStickerId();
+        it.file = stFile;
+        it.alt = alt.isEmpty() ? "😀" : alt;
+        stItems.add(it);
+        stFile = "";
+    }
+
+    private static final String ST_HELP = "Я создаю наборы стикеров и эмодзи.\n\n/newpack — новый набор стикеров\n/newemojipack — новый набор эмодзи\n/addsticker короткое_имя — добавить в свой набор\n/mypacks — мои наборы\n/delpack короткое_имя — удалить набор\n/publish — завершить набор\n/cancel — отменить действие\n\nФайлы: .tgs, .webp или .png. Присылайте их как файл (документ).";
+
+    private static void stFinish(int account, Pack p, boolean added) {
+        stSay(account, (added ? "Набор обновлён: " : "Готово! Набор создан: ") + "t.me/" + (p.emoji ? "addemoji/" : "addstickers/") + p.shortName + "\nВ наборе: " + p.items.size() + ". Откройте ссылку, чтобы добавить его.");
+        stReset();
+    }
+
+    private static void stickersCommand(int account, String text) {
+        loadPacks();
+        final String t = text == null ? "" : text.trim();
+        final String low = t.toLowerCase();
+        final String arg = t.contains(" ") ? t.substring(t.indexOf(' ') + 1).trim() : "";
+        if (low.startsWith("/cancel")) {
+            stReset();
+            stSay(account, "Действие отменено.");
+            return;
+        }
+        if (low.startsWith("/start") || low.startsWith("/help")) {
+            stSay(account, ST_HELP);
+            return;
+        }
+        if (low.startsWith("/newpack") || low.startsWith("/newemojipack")) {
+            stReset();
+            stEmoji = low.startsWith("/newemojipack");
+            stState = "title";
+            stSay(account, "Как назвать " + (stEmoji ? "набор эмодзи" : "набор стикеров") + "? Это название увидят пользователи.");
+            return;
+        }
+        if (low.startsWith("/addsticker")) {
+            final Pack p = packByShort(arg.replace("@", ""));
+            if (p == null || p.owner != selfId()) {
+                stSay(account, "Такого набора у вас нет. Пример: /addsticker my_pack");
+                return;
+            }
+            stReset();
+            stEdit = p;
+            stEmoji = p.emoji;
+            stState = "files";
+            stSay(account, "Пришлите файл (.tgs, .webp, .png). Закончите командой /publish.");
+            return;
+        }
+        if (low.startsWith("/mypacks")) {
+            final StringBuilder sb = new StringBuilder();
+            for (Pack p : packs) {
+                if (p.owner == selfId()) sb.append(p.emoji ? "😀 " : "🖼 ").append(p.title).append(" — t.me/").append(p.emoji ? "addemoji/" : "addstickers/").append(p.shortName).append(" (").append(p.items.size()).append(")\n");
+            }
+            stSay(account, sb.length() == 0 ? "У вас пока нет наборов. /newpack" : sb.toString().trim());
+            return;
+        }
+        if (low.startsWith("/delpack")) {
+            final Pack p = packByShort(arg.replace("@", ""));
+            if (p == null || p.owner != selfId()) {
+                stSay(account, "Такого набора у вас нет.");
+                return;
+            }
+            packs.remove(p);
+            savePacks();
+            final ArrayList<Long> l = instPacks();
+            l.remove(Long.valueOf(p.id));
+            setInstPacks(l);
+            stSay(account, "Набор «" + p.title + "» удалён.");
+            return;
+        }
+        if (low.startsWith("/publish")) {
+            if (!stState.equals("files") || (stItems.isEmpty() && stEdit == null) || (stEdit == null && stItems.isEmpty())) {
+                stSay(account, "Сначала добавьте хотя бы один файл.");
+                return;
+            }
+            if (stEdit != null) {
+                if (stItems.isEmpty()) {
+                    stSay(account, "Новых файлов нет. Пришлите файл или /cancel.");
+                    return;
+                }
+                stEdit.items.addAll(stItems);
+                stEdit.ver++;
+                savePacks();
+                stFinish(account, stEdit, true);
+                return;
+            }
+            stState = "short";
+            stSay(account, "Придумайте короткое имя для ссылки: латиница, цифры и _ (3–32 символа).");
+            return;
+        }
+        if (low.startsWith("/skip") && stState.equals("emoji")) {
+            stAddItem("😀");
+            stState = "files";
+            stSay(account, "Добавлено (" + stItems.size() + "). Пришлите ещё файл или /publish.");
+            return;
+        }
+        if (t.startsWith("/")) {
+            stSay(account, "Не понимаю. /help");
+            return;
+        }
+        if (stState.equals("title")) {
+            if (t.isEmpty()) return;
+            stTitle = t;
+            stState = "files";
+            stSay(account, "Отлично. Теперь присылайте файлы (.tgs, .webp, .png) по одному. Когда закончите — /publish.");
+        } else if (stState.equals("emoji")) {
+            stAddItem(t.split("\\s+")[0]);
+            stState = "files";
+            stSay(account, "Добавлено (" + stItems.size() + "). Пришлите ещё файл или /publish.");
+        } else if (stState.equals("short")) {
+            if (!t.matches("[A-Za-z0-9_]{3,32}")) {
+                stSay(account, "Недопустимое имя. Нужны латинские буквы, цифры и _ (3–32 символа).");
+                return;
+            }
+            if (packByShort(t) != null) {
+                stSay(account, "Это имя уже занято. Попробуйте другое.");
+                return;
+            }
+            final Pack p = new Pack();
+            p.id = 9200000000000L + nextStickerId();
+            p.title = stTitle;
+            p.shortName = t;
+            p.emoji = stEmoji;
+            p.owner = selfId();
+            p.items.addAll(stItems);
+            packs.add(p);
+            savePacks();
+            final ArrayList<Long> l = instPacks();
+            l.add(0, p.id);
+            setInstPacks(l);
+            stFinish(account, p, false);
+        } else {
+            stSay(account, "Не понимаю. Напишите /help.");
+        }
+    }
+
+    private static void stickersFile(int account, File f, String name) {
+        final String lower = name == null ? "" : name.toLowerCase();
+        if (!stState.equals("files")) {
+            stSay(account, "Файл получен, но я сейчас ничего не жду. Начните с /newpack или /newemojipack.");
+            return;
+        }
+        if (!(lower.endsWith(".tgs") || lower.endsWith(".png") || lower.endsWith(".webp"))) {
+            stSay(account, "Нужен .tgs, .webp или .png.");
+            return;
+        }
+        stFile = copyKeep(f, "stk_" + nextStickerId(), lower);
+        if (stFile.isEmpty()) {
+            stSay(account, "Не удалось сохранить файл.");
+            return;
+        }
+        stState = "emoji";
+        stSay(account, "Пришлите эмодзи, которое соответствует этому " + (stEmoji ? "эмодзи" : "стикеру") + " (или /skip).");
     }
 
     private static String fatherState = "";
@@ -7660,6 +8314,7 @@ public class ButterGramOffline {
         final String u = un.replace("@", "");
         if (u.equalsIgnoreCase("GiftStudioBot")) return bot();
         if (u.equalsIgnoreCase("BotFather")) return fatherUser();
+        if (u.equalsIgnoreCase("stickers")) return stickersUser();
         final Person p = personByUsername(u);
         if (p != null) return personUser(p);
         for (long pid : allProfiles()) {
@@ -7679,6 +8334,8 @@ public class ButterGramOffline {
         bi.description = desc;
         final String[][] cmds = uid == FATHER_ID
                 ? new String[][]{{"newbot", "Создать бота"}, {"mybots", "Мои боты"}, {"setname", "Сменить имя"}, {"setdescription", "Описание"}, {"setreply", "Ответ бота"}, {"deletebot", "Удалить бота"}}
+                : uid == STICKERS_ID
+                ? new String[][]{{"newpack", "Новый набор стикеров"}, {"newemojipack", "Новый набор эмодзи"}, {"addsticker", "Добавить в набор"}, {"mypacks", "Мои наборы"}, {"delpack", "Удалить набор"}}
                 : new String[][]{{"start", "Начать"}};
         for (String[] c : cmds) {
             final TLRPC.TL_botCommand bc = new TLRPC.TL_botCommand();
