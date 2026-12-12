@@ -6377,12 +6377,12 @@ public class ButterGramOffline {
             }
             j.put("attrs", aj);
             final JSONArray pj = new JSONArray();
-            for (long[] p : d.plans) {
+            for (long[] pl : d.plans) {
                 final JSONObject po = new JSONObject();
-                po.put("num", p[0]);
-                po.put("m", p[1]);
-                po.put("p", p[2]);
-                po.put("b", p[3]);
+                po.put("num", pl[0]);
+                po.put("m", pl[1]);
+                po.put("p", pl[2]);
+                po.put("b", pl[3]);
                 pj.put(po);
             }
             j.put("plans", pj);
