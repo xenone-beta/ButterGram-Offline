@@ -1238,7 +1238,6 @@ public class ButterGramOffline {
             final TL_stars.TL_starGifts r = new TL_stars.TL_starGifts();
             r.hash = now();
             for (Def d : defs) {
-                if (!canBuy(d)) continue;
                 r.gifts.add(starGiftOf(account, d));
             }
             r.users.add(bot());
@@ -1325,8 +1324,11 @@ public class ButterGramOffline {
                 return null;
             }
             final Def d = defById(((TLRPC.TL_inputInvoiceStarGift) inv).gift_id);
-            if (d == null || !canBuy(d)) {
+            if (d == null) {
                 throw new IllegalStateException("ERR:STARGIFT_INVALID");
+            }
+            if (!canBuy(d)) {
+                throw new IllegalStateException("ERR:STARGIFT_USAGE_LIMITED");
             }
             final TLRPC.TL_payments_paymentFormStarGift form = new TLRPC.TL_payments_paymentFormStarGift();
             form.form_id = 4000000000L + random.nextInt(1000000000);
@@ -1498,8 +1500,11 @@ public class ButterGramOffline {
             if (d == null) {
                 throw new IllegalStateException("ERR:STARGIFT_INVALID");
             }
-            if (d.auc || !canBuy(d)) {
+            if (d.auc) {
                 throw new IllegalStateException("ERR:STARGIFT_INVALID");
+            }
+            if (!canBuy(d)) {
+                throw new IllegalStateException("ERR:STARGIFT_USAGE_LIMITED");
             }
             if (d.prem && !prefs().getBoolean("premium", false)) {
                 throw new IllegalStateException("ERR:PREMIUM_ACCOUNT_REQUIRED");
@@ -3491,6 +3496,13 @@ public class ButterGramOffline {
             g.availability_remains = Math.max(0, d.supply - d.sold);
             g.sold_out = d.sold >= d.supply;
             g.first_sale_date = now() - 86400;
+        }
+        if (!canBuy(d)) {
+            g.limited = true;
+            if (g.availability_total == 0) g.availability_total = 1000;
+            g.availability_remains = 0;
+            g.sold_out = true;
+            if (g.first_sale_date == 0) g.first_sale_date = now() - 86400;
         }
         final TLRPC.Peer rb = releasedBy(d);
         if (rb != null) {
