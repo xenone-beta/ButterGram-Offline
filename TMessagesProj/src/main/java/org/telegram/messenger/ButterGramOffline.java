@@ -1008,6 +1008,11 @@ public class ButterGramOffline {
             {"🔥", "Flame", "E0602B", "FF8450", "FBD9BE", "F0A46F", "FCE0C6", "F4B889", "3A1A10", "52240F", "2B120A", "66300F"},
             {"🌙", "Midnight", "6A5ACD", "8B7BFF", "D8D4F2", "B3A9E6", "E3DFF7", "C4BBEC", "15122E", "1E1A44", "0E0C22", "2A2460"},
             {"🍑", "Peach", "E5805B", "FF9F7A", "FBE1D2", "F3B79C", "FDEBDF", "F6C7AE", "3A2218", "502F22", "2B1A12", "633B2B"},
+            {"👨‍🏫", "Teacher", "3F8F6B", "5CCB9A", "D3E8DA", "8CC4A6", "C2E0CF", "A5D3B8", "11261E", "183428", "0B1A14", "21463A"},
+            {"🌷", "Tulip", "E0558A", "FF7DAE", "FAD4E2", "F2A0BE", "FBE0EA", "F5B5CB", "34131F", "4B1B2D", "260D17", "5D2438"},
+            {"💜", "Violet", "8E5BD8", "B084FF", "E4D6F7", "C2A5EC", "EBDFFA", "CDB5F0", "1F1233", "2D1A4A", "170D27", "3A2262"},
+            {"🎄", "Holiday", "C23B3B", "4FB06A", "F3D2D2", "9FD0AB", "E8C0C0", "B3DABD", "1F3324", "3A1A1A", "152318", "4A2222"},
+            {"🎮", "Arcade", "7A4DF0", "FF5CC8", "D9CEF8", "F3B5E2", "C9BBF3", "9ED4F5", "140F2E", "2A1050", "0B1F3A", "4A1448"},
             {"⭐", "Gold", "C9A227", "F0C94A", "F5EBC2", "E3CF86", "FAF2D2", "ECDC9E", "2E2810", "443A14", "221E0B", "574A18"},
     };
 
@@ -1084,11 +1089,56 @@ public class ButterGramOffline {
         return u;
     }
 
+    private static JSONObject wpFiles() {
+        try {
+            return new JSONObject(world().getString("wpfiles", "{}"));
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
     private static TLRPC.WallPaper wallOf(long peer) {
         try {
             final String s = prefs().getString("cw_" + peer, null);
             if (s == null) return null;
-            final JSONObject o = new JSONObject(s);
+            return wallOfJson(new JSONObject(s));
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static TLRPC.WallPaper wallOfJson(JSONObject o) {
+        try {
+            final String fp = o.optString("f", "");
+            if (!fp.isEmpty() && new File(fp).exists()) {
+                final Rec r = new Rec();
+                r.mid = o.getLong("id");
+                r.mpath = fp;
+                r.mname = "wallpaper.jpg";
+                r.mmime = o.optString("mime", "image/jpeg");
+                r.date = now();
+                final TLRPC.TL_document doc = uploadedDoc(r);
+                final android.graphics.BitmapFactory.Options bo = new android.graphics.BitmapFactory.Options();
+                bo.inJustDecodeBounds = true;
+                android.graphics.BitmapFactory.decodeFile(fp, bo);
+                final TLRPC.TL_documentAttributeImageSize is = new TLRPC.TL_documentAttributeImageSize();
+                is.w = bo.outWidth;
+                is.h = bo.outHeight;
+                doc.attributes.add(is);
+                final TLRPC.TL_wallPaper wf = new TLRPC.TL_wallPaper();
+                wf.id = o.getLong("id");
+                wf.access_hash = 1;
+                wf.slug = "wp" + wf.id;
+                wf.document = doc;
+                wf.flags = 4;
+                final TLRPC.TL_wallPaperSettings ws = new TLRPC.TL_wallPaperSettings();
+                ws.flags = 8;
+                ws.intensity = 0;
+                ws.blur = o.optBoolean("blur");
+                ws.motion = o.optBoolean("motion");
+                wf.settings = ws;
+                return wf;
+            }
             final TLRPC.TL_wallPaperNoFile w = gradWall(o.getLong("id"), o.optInt("c1"), o.optInt("c2"), o.optInt("c3"), o.optInt("c4"), o.optInt("rot"), o.optBoolean("dark"));
             return w;
         } catch (Throwable t) {
@@ -1129,6 +1179,15 @@ public class ButterGramOffline {
             try {
                 if (q.revert || (q.wallpaper == null && q.settings == null)) {
                     prefs().edit().remove("cw_" + to).apply();
+                } else if (q.wallpaper instanceof TLRPC.TL_inputWallPaper && wpFiles().has(String.valueOf(((TLRPC.TL_inputWallPaper) q.wallpaper).id))) {
+                    final long wid = ((TLRPC.TL_inputWallPaper) q.wallpaper).id;
+                    final JSONObject o = new JSONObject(wpFiles().getString(String.valueOf(wid)));
+                    o.put("id", wid);
+                    if (q.settings != null) {
+                        o.put("blur", q.settings.blur);
+                        o.put("motion", q.settings.motion);
+                    }
+                    prefs().edit().putString("cw_" + to, o.toString()).apply();
                 } else if (q.settings != null) {
                     final JSONObject o = new JSONObject();
                     o.put("id", q.wallpaper instanceof TLRPC.TL_inputWallPaperNoFile ? ((TLRPC.TL_inputWallPaperNoFile) q.wallpaper).id : 9300000000L);
@@ -1145,6 +1204,32 @@ public class ButterGramOffline {
             }
             log("chat wallpaper " + to);
             return emptyUpd();
+        }
+        if (req instanceof TL_account.uploadWallPaper) {
+            final TL_account.uploadWallPaper q = (TL_account.uploadWallPaper) req;
+            try {
+                final String nm = "wallpaper_" + (random.nextInt() & 0xffff) + ".jpg";
+                final File got = assemble(q.file.id, Math.max(1, q.file.parts), nm);
+                if (got == null || !got.exists()) throw new IllegalStateException("ERR:WALLPAPER_FILE_INVALID");
+                final File keep = new File(dir(), "wp_" + got.getName());
+                copyFile(got, keep);
+                final long wid = 9500000000L + (random.nextLong() & 0xffffffL);
+                final JSONObject o = new JSONObject();
+                o.put("f", keep.getAbsolutePath());
+                o.put("mime", q.mime_type == null ? "image/jpeg" : q.mime_type);
+                final JSONObject all = wpFiles();
+                all.put(String.valueOf(wid), o);
+                world().edit().putString("wpfiles", all.toString()).apply();
+                o.put("id", wid);
+                prefs().edit().putString("cw_tmp", o.toString()).apply();
+                final TLRPC.WallPaper wp = wallOfJson(o);
+                if (wp != null) return wp;
+            } catch (IllegalStateException e) {
+                throw e;
+            } catch (Throwable t) {
+                log("uploadWallPaper failed: " + t);
+            }
+            return null;
         }
         if (req instanceof TL_account.installWallPaper || req instanceof TL_account.saveWallPaper) {
             return new TLRPC.TL_boolTrue();
