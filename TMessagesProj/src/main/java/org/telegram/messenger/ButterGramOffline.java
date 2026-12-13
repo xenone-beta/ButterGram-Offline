@@ -51,6 +51,7 @@ public class ButterGramOffline {
         String mname = "";
         String mmime = "";
         String mx = "";
+        long paid;
         int mw;
         int mh;
         long mid;
@@ -247,6 +248,7 @@ public class ButterGramOffline {
                 r.mname = o.optString("mname", "");
                 r.mmime = o.optString("mmime", "");
                 r.mx = o.optString("mx", "");
+                r.paid = o.optLong("paid", 0);
                 r.mw = o.optInt("mw", 0);
                 r.mh = o.optInt("mh", 0);
                 r.mid = o.optLong("mid", 0);
@@ -283,6 +285,7 @@ public class ButterGramOffline {
                 o.put("mname", r.mname);
                 o.put("mmime", r.mmime);
                 o.put("mx", r.mx);
+                o.put("paid", r.paid);
                 o.put("mw", r.mw);
                 o.put("mh", r.mh);
                 o.put("mid", r.mid);
@@ -343,6 +346,7 @@ public class ButterGramOffline {
         if (u.usernames != null && !u.usernames.isEmpty()) f2 |= 1;
         if (u.bot_verification_icon != 0) f2 |= (1 << 14);
         if (u.bot_can_edit) f2 |= 2;
+        if (u.send_paid_messages_stars > 0) f2 |= (1 << 15);
         u.flags2 = f2;
     }
 
@@ -405,6 +409,7 @@ public class ButterGramOffline {
         u.fake = prefs().getBoolean("fake", false);
         u.bot_verification_icon = hasBadge ? badge : verIconOf(selfId());
         u.photo = profilePhotoOf(selfId());
+        u.send_paid_messages_stars = prefs().getLong("paid_price", 0);
         u.emoji_status = emojiStatusOf();
         final String un = prefs().getString("username", "");
         u.username = un.isEmpty() ? null : un;
@@ -517,6 +522,10 @@ public class ButterGramOffline {
         m.out = r.out;
         m.unread = unread;
         m.flags = (r.out ? 2 : 0);
+        if (r.paid > 0) {
+            m.paid_message_stars = r.paid;
+            m.flags2 |= 64;
+        }
         if (r.peer < 0) {
             final Chat cc = chatById(-r.peer);
             final boolean bc = cc != null && cc.broadcast;
@@ -1146,7 +1155,63 @@ public class ButterGramOffline {
         }
     }
 
+    /** Paid messages: returns the price charged for this send (0 = free), debits the sender and credits the recipient. */
+    private static long paidCheck(int account, long to, long allow) {
+        if (to <= 0 || !isOtherProfile(to)) return 0;
+        final long price = prefsOf(to).getLong("paid_price", 0);
+        if (price <= 0) return 0;
+        for (Rec r : records) {
+            // the recipient has already written to me: no charge
+            if (r.peer == to && !r.out) return 0;
+        }
+        if (allow < price) {
+            throw new IllegalStateException("ERR:ALLOW_PAYMENT_REQUIRED_" + price);
+        }
+        final long bal = prefs().getLong("stars", 100000L);
+        if (bal < price) {
+            throw new IllegalStateException("ERR:BALANCE_TOO_LOW");
+        }
+        setStars(account, bal - price);
+        tx(account, -price, false, "Paid message", "", to);
+        aucCredit(to, price * 85 / 100, "Paid message");
+        log("paid message " + selfId() + " -> " + to + " price=" + price);
+        return price;
+    }
+
     private static TLObject answerExtras57(int account, TLObject req) {
+        if (req instanceof TL_account.getPaidMessagesRevenue) {
+            final TL_account.paidMessagesRevenue pr = new TL_account.paidMessagesRevenue();
+            pr.stars_amount = 0;
+            return pr;
+        }
+        if (req instanceof TL_account.toggleNoPaidMessagesException) {
+            return new TLRPC.TL_boolTrue();
+        }
+        if (req instanceof TL_account.getGlobalPrivacySettings || req instanceof TL_account.setGlobalPrivacySettings) {
+            if (req instanceof TL_account.setGlobalPrivacySettings) {
+                final TLRPC.GlobalPrivacySettings g = ((TL_account.setGlobalPrivacySettings) req).settings;
+                final android.content.SharedPreferences.Editor ed = prefs().edit();
+                ed.putBoolean("gps_archive", g.archive_and_mute_new_noncontact_peers);
+                ed.putBoolean("gps_unmuted", g.keep_archived_unmuted);
+                ed.putBoolean("gps_folders", g.keep_archived_folders);
+                ed.putBoolean("gps_marks", g.hide_read_marks);
+                ed.putBoolean("gps_premium", g.new_noncontact_peers_require_premium);
+                ed.putBoolean("gps_gifts", g.display_gifts_button);
+                ed.putLong("paid_price", Math.max(0, g.noncontact_peers_paid_stars));
+                ed.apply();
+                log("privacy: paid messages price = " + Math.max(0, g.noncontact_peers_paid_stars));
+            }
+            final TLRPC.TL_globalPrivacySettings gs = new TLRPC.TL_globalPrivacySettings();
+            gs.archive_and_mute_new_noncontact_peers = prefs().getBoolean("gps_archive", false);
+            gs.keep_archived_unmuted = prefs().getBoolean("gps_unmuted", false);
+            gs.keep_archived_folders = prefs().getBoolean("gps_folders", false);
+            gs.hide_read_marks = prefs().getBoolean("gps_marks", false);
+            gs.new_noncontact_peers_require_premium = prefs().getBoolean("gps_premium", false);
+            gs.display_gifts_button = prefs().getBoolean("gps_gifts", false);
+            gs.noncontact_peers_paid_stars = prefs().getLong("paid_price", 0);
+            if (gs.noncontact_peers_paid_stars > 0) gs.flags |= 32;
+            return gs;
+        }
         if (req instanceof TL_account.getChatThemes) {
             return chatThemes();
         }
@@ -1555,7 +1620,9 @@ public class ButterGramOffline {
             final TLRPC.TL_messages_sendMedia q = (TLRPC.TL_messages_sendMedia) req;
             final long to = toId(q.peer);
             checkPost(to);
+            final long paidNowM = paidCheck(account, to, q.allow_paid_stars);
             final Rec mine = mediaRec(to, q.media, q.message);
+            mine.paid = paidNowM;
             if (to < 0) {
                 return chanSent(account, mine, q.random_id);
             }
@@ -1601,7 +1668,9 @@ public class ButterGramOffline {
             final TLRPC.TL_messages_sendMessage q = (TLRPC.TL_messages_sendMessage) req;
             final long to = toId(q.peer);
             checkPost(to);
+            final long paidNow = paidCheck(account, to, q.allow_paid_stars);
             final Rec mine = add(to, true, q.message == null ? "" : q.message);
+            mine.paid = paidNow;
             if (to < 0) {
                 return chanSent(account, mine, q.random_id);
             }
@@ -1707,6 +1776,10 @@ public class ButterGramOffline {
             if (f.bot_verification == null) {
                 f.bot_verification = verOf(uid);
                 if (f.bot_verification != null) f.flags2 |= (1 << 17);
+            }
+            if (u.send_paid_messages_stars > 0) {
+                f.send_paid_messages_stars = u.send_paid_messages_stars;
+                f.flags2 |= (1 << 14);
             }
             final TLRPC.Document pm57 = firstMusic(uid);
             if (pm57 != null) {
@@ -8101,6 +8174,7 @@ public class ButterGramOffline {
         u.id = id;
         u.access_hash = 1;
         u.first_name = pp.getString("name", "ButterGram");
+        u.send_paid_messages_stars = pp.getLong("paid_price", 0);
         final String ln = pp.getString("lastname", "");
         u.last_name = ln.isEmpty() ? null : ln;
         final String un = pp.getString("username", "");
@@ -8157,6 +8231,8 @@ public class ButterGramOffline {
                     r.mw = mine.mw;
                     r.mh = mine.mh;
                     r.mid = mine.mid;
+                    r.mx = mine.mx;
+                    r.paid = mine.paid;
                     save();
                     final int slot = slotOf(to);
                     log("local message " + from + " -> " + to + " slot " + slot);
