@@ -927,7 +927,7 @@ public class ButterGramOffline {
                 err = error("OFFLINE_MODE");
             }
         } else if (err != null) {
-            log(req.getClass().getSimpleName() + " -> " + err.text);
+            if (!"STICKERSET_INVALID".equals(err.text)) log(req.getClass().getSimpleName() + " -> " + err.text);
         }
         final TLObject fres = res;
         final TLRPC.TL_error ferr = err;
@@ -6253,14 +6253,16 @@ public class ButterGramOffline {
                 long pd0 = o.optLong("pdoc");
                 if (pd0 != 0 && pd0 < STATUS_PAT) pd0 += STATUS_PAT;
                 c.pattern_document_id = pd0;
-                if (!js.equals(lastStatusLog)) {
-                    lastStatusLog = js;
-                    log("status collectible doc=" + c.document_id + " pdoc=" + pd0 + " colors=" + Integer.toHexString(c.pattern_color));
-                }
                 c.center_color = o.optInt("c1");
                 c.edge_color = o.optInt("c2");
                 c.pattern_color = o.optInt("c3");
                 c.text_color = o.optInt("c4");
+                if (!js.equals(lastStatusLog)) {
+                    lastStatusLog = js;
+                    log("status collectible doc=" + c.document_id + " pdoc=" + pd0 + " center=" + Integer.toHexString(c.center_color)
+                            + " edge=" + Integer.toHexString(c.edge_color) + " pattern=" + Integer.toHexString(c.pattern_color)
+                            + " text=" + Integer.toHexString(c.text_color));
+                }
                 c.until = o.optInt("until");
                 if (c.until != 0) c.flags |= 1;
                 return c;
