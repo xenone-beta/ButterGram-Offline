@@ -4043,7 +4043,8 @@ public class ButterGramOffline {
         return d;
     }
 
-    private static final long STATUS_PAT = 7000000000000L;
+    // v46: new namespace so the client cannot reuse a stale cached copy of the old pattern documents
+    private static final long STATUS_PAT = 8000000000000L;
 
     private static TLRPC.Document emojiDoc(int account, long id) {
         final long base = id >= STATUS_PAT && id < STATUS_PAT * 2 ? id - STATUS_PAT : id;
@@ -6324,7 +6325,7 @@ public class ButterGramOffline {
                 c.title = o.optString("title", "");
                 c.slug = o.optString("slug", "");
                 long pd0 = o.optLong("pdoc");
-                if (pd0 != 0 && pd0 < STATUS_PAT) pd0 += STATUS_PAT;
+                if (pd0 != 0) pd0 = (pd0 % 1000000000000L) + STATUS_PAT;
                 c.pattern_document_id = pd0;
                 c.center_color = o.optInt("c1");
                 c.edge_color = o.optInt("c2");
