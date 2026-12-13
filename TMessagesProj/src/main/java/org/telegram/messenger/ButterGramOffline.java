@@ -1229,6 +1229,9 @@ public class ButterGramOffline {
         if (req instanceof TLRPC.TL_upload_getFile) {
             final TLRPC.TL_upload_getFile q = (TLRPC.TL_upload_getFile) req;
             final File f = fileForLocation(account, q.location);
+            if (f != null && q.offset == 0 && getFileLogs++ < 60) {
+                log("getFile ok " + q.location.getClass().getSimpleName() + " " + f.getName() + " size=" + f.length());
+            }
             if (f == null) {
                 log("getFile: no source for " + q.location.getClass().getSimpleName());
                 throw new IllegalStateException("ERR:LOCATION_INVALID");
@@ -4114,11 +4117,20 @@ public class ButterGramOffline {
                 copyFile(out, tf);
                 d.thumbs.add(ps);
             }
+            final File fin = FileLoader.getInstance(account).getPathToAttach(d, false);
+            if ((!fin.exists() || fin.length() == 0) && docFailLogged.add(id)) {
+                log("makeDoc: file missing after build id=" + id + " ext=" + ext + " path=" + fin.getAbsolutePath()
+                        + " src=" + (src == null ? "none" : src.getAbsolutePath() + " " + src.length()));
+            }
         } catch (Throwable t) {
             FileLog.e(t);
+            if (docFailLogged.add(id)) log("makeDoc FAIL id=" + id + " ext=" + ext + ": " + t);
         }
         return d;
     }
+
+    private static final java.util.Set<Long> docFailLogged = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<Long, Boolean>());
+    private static int getFileLogs;
 
     // v46: new namespace so the client cannot reuse a stale cached copy of the old pattern documents
     private static final long STATUS_PAT = 8000000000000L;
