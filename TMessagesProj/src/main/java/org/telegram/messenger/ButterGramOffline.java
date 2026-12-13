@@ -1178,7 +1178,84 @@ public class ButterGramOffline {
         return price;
     }
 
+    /** upload.getFile: the client asks for a file that is missing from its cache (after "clear cache" etc.); rebuild it from our own sources. */
+    private static File fileForLocation(int account, TLRPC.InputFileLocation loc) {
+        try {
+            if (loc instanceof TLRPC.TL_inputPeerPhotoFileLocation) {
+                final TLRPC.TL_inputPeerPhotoFileLocation pl = (TLRPC.TL_inputPeerPhotoFileLocation) loc;
+                long uid = toId(pl.peer);
+                if (pl.peer instanceof TLRPC.TL_inputPeerSelf) uid = selfId();
+                final File f = avaFile(uid);
+                if (f.exists()) return f;
+            }
+            if (loc instanceof TLRPC.TL_inputPhotoFileLocation) {
+                final long pid = ((TLRPC.TL_inputPhotoFileLocation) loc).id;
+                for (long uid : allProfiles()) {
+                    if (avaId(uid) == pid && avaFile(uid).exists()) return avaFile(uid);
+                }
+            }
+            if (loc instanceof TLRPC.TL_inputDocumentFileLocation) {
+                final TLRPC.TL_inputDocumentFileLocation dl = (TLRPC.TL_inputDocumentFileLocation) loc;
+                TLRPC.Document d = null;
+                for (Rec r : records) {
+                    if (r.mid == dl.id && r.mpath != null && !r.mpath.isEmpty() && new File(r.mpath).exists()) {
+                        d = uploadedDoc(r);
+                        break;
+                    }
+                }
+                if (d == null) d = emojiDoc(account, dl.id);
+                if (d == null) return null;
+                if (dl.thumb_size != null && !dl.thumb_size.isEmpty()) {
+                    for (TLRPC.PhotoSize ps : d.thumbs) {
+                        if (dl.thumb_size.equals(ps.type)) {
+                            final File tf = FileLoader.getInstance(account).getPathToAttach(ps, false);
+                            if (tf.exists()) return tf;
+                        }
+                    }
+                    return null;
+                }
+                final File f = FileLoader.getInstance(account).getPathToAttach(d, false);
+                if (f.exists() && f.length() > 0) return f;
+                final File f2 = FileLoader.getInstance(account).getPathToAttach(d, true);
+                if (f2.exists() && f2.length() > 0) return f2;
+            }
+        } catch (Throwable t) {
+            log("fileForLocation failed: " + t);
+        }
+        return null;
+    }
+
     private static TLObject answerExtras57(int account, TLObject req) {
+        if (req instanceof TLRPC.TL_upload_getFile) {
+            final TLRPC.TL_upload_getFile q = (TLRPC.TL_upload_getFile) req;
+            final File f = fileForLocation(account, q.location);
+            if (f == null) {
+                log("getFile: no source for " + q.location.getClass().getSimpleName());
+                throw new IllegalStateException("ERR:LOCATION_INVALID");
+            }
+            try {
+                final long len = f.length();
+                final int n = (int) Math.max(0, Math.min(q.limit, len - q.offset));
+                final byte[] data = new byte[n];
+                if (n > 0) {
+                    try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
+                        raf.seek(q.offset);
+                        raf.readFully(data);
+                    }
+                }
+                final TLRPC.TL_upload_file r = new TLRPC.TL_upload_file();
+                r.type = new TLRPC.TL_storage_fileUnknown();
+                r.mtime = now();
+                r.bytes = new org.telegram.tgnet.NativeByteBuffer(Math.max(1, n));
+                r.bytes.writeBytes(data);
+                r.bytes.position(0);
+                r.bytes.limit(n);
+                return r;
+            } catch (Throwable t) {
+                log("getFile failed: " + t);
+                throw new IllegalStateException("ERR:LOCATION_INVALID");
+            }
+        }
         if (req instanceof TL_account.getPaidMessagesRevenue) {
             final TL_account.paidMessagesRevenue pr = new TL_account.paidMessagesRevenue();
             pr.stars_amount = 0;
