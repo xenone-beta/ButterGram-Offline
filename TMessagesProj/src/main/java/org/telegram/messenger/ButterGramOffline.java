@@ -4105,32 +4105,30 @@ public class ButterGramOffline {
                 // static custom emoji are drawn from document.thumbs, so a document without a thumb stays invisible;
                 // an animated sticker is only treated as one (isAnimatedStickerDocument) when it has a thumb too,
                 // which is what the profile pattern (static preview) needs
-                final TLRPC.TL_photoSize ps = new TLRPC.TL_photoSize();
-                ps.type = "m";
-                ps.w = 512;
-                ps.h = 512;
-                ps.size = (int) out.length();
-                ps.location = new TLRPC.TL_fileLocationToBeDeprecated();
-                ps.location.volume_id = -(id % 2000000000L) - 1000;
-                ps.location.local_id = 7;
-                ps.location.dc_id = 2;
-                final File tf = FileLoader.getInstance(account).getPathToAttach(ps, false);
-                tf.getParentFile().mkdirs();
                 if (ext.equals("tgs")) {
-                    if (!tf.exists() || tf.length() == 0) {
-                        final Bitmap tb = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
-                        try (FileOutputStream os = new FileOutputStream(tf)) {
-                            tb.compress(Bitmap.CompressFormat.WEBP, 100, os);
-                        }
-                        tb.recycle();
-                    }
-                    ps.w = 16;
-                    ps.h = 16;
-                    ps.size = (int) tf.length();
+                    // v50: an inline path thumb is serialized with the document, so it survives the client DB round-trip
+                    final TLRPC.TL_photoPathSize pp = new TLRPC.TL_photoPathSize();
+                    pp.type = "j";
+                    pp.bytes = new byte[]{10, 10, 74, 10};
+                    pp.w = 512;
+                    pp.h = 512;
+                    pp.svgPath = SvgHelper.doPath(SvgHelper.decompress(pp.bytes));
+                    d.thumbs.add(pp);
                 } else {
+                    final TLRPC.TL_photoSize ps = new TLRPC.TL_photoSize();
+                    ps.type = "m";
+                    ps.w = 512;
+                    ps.h = 512;
+                    ps.size = (int) out.length();
+                    ps.location = new TLRPC.TL_fileLocationToBeDeprecated();
+                    ps.location.volume_id = -(id % 2000000000L) - 1000;
+                    ps.location.local_id = 7;
+                    ps.location.dc_id = 2;
+                    final File tf = FileLoader.getInstance(account).getPathToAttach(ps, false);
+                    tf.getParentFile().mkdirs();
                     copyFile(out, tf);
+                    d.thumbs.add(ps);
                 }
-                d.thumbs.add(ps);
             }
             final File fin = FileLoader.getInstance(account).getPathToAttach(d, false);
             if ((!fin.exists() || fin.length() == 0) && docFailLogged.add(id)) {
@@ -4148,7 +4146,7 @@ public class ButterGramOffline {
     private static int getFileLogs;
 
     // v46: new namespace so the client cannot reuse a stale cached copy of the old pattern documents
-    private static final long STATUS_PAT = 9000000000000L;
+    private static final long STATUS_PAT = 9500000000000L;
 
     private static TLRPC.Document emojiDoc(int account, long id) {
         final long base = id >= STATUS_PAT && id < STATUS_PAT * 2 ? id - STATUS_PAT : id;
