@@ -2313,19 +2313,70 @@ public class ButterGramOffline {
         return d;
     }
 
+    private static String copyAsset(String name) {
+        try {
+            final File f = new File(dir(), "gift_" + name);
+            if (!f.exists() || f.length() == 0) {
+                try (java.io.InputStream in = ApplicationLoader.applicationContext.getAssets().open("gifts/" + name);
+                     java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+                    final byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+            }
+            return f.getAbsolutePath();
+        } catch (Exception e) {
+            FileLog.e(e);
+            return "";
+        }
+    }
+
+    private static boolean hasDef(long id) {
+        for (Def d : defs) if (d.id == id) return true;
+        return false;
+    }
+
+    private static void addDefaultGifts() {
+        if (!hasDef(7100000100L)) {
+            final Def m = new Def();
+            m.id = 7100000100L;
+            m.title = "Monkey";
+            m.glyph = "🐵";
+            m.price = 100;
+            m.upgrade = 300;
+            m.file = copyAsset("monkey.tgs");
+            final String[] nm = {"Hear-no-evil", "See-no-evil", "Speak-no-evil"};
+            final String[] fl = {"hear.tgs", "see.tgs", "speak.tgs"};
+            final int[] rr = {150, 350, 500};
+            for (int i = 0; i < 3; i++) {
+                final Attr a = new Attr();
+                a.id = i + 1;
+                a.kind = 0;
+                a.name = nm[i];
+                a.file = copyAsset(fl[i]);
+                a.rarity = rr[i];
+                m.attrs.add(a);
+            }
+            m.attrCounter = 3;
+            defs.add(m);
+        }
+        if (!hasDef(7100000101L)) {
+            final Def l = new Def();
+            l.id = 7100000101L;
+            l.title = "Lollipop";
+            l.glyph = "🍭";
+            l.price = 50;
+            l.file = copyAsset("lollipop.tgs");
+            defs.add(l);
+        }
+    }
+
     private static void loadCatalog() {
         try {
             final String ds = world().getString("defs", null);
             if (ds == null) {
-                long id = 7100000000L;
-                for (String[] sd : SEED) {
-                    final Def d = new Def();
-                    d.id = id++;
-                    d.title = sd[2];
-                    d.glyph = sd[1];
-                    d.price = Long.parseLong(sd[3]);
-                    defs.add(d);
-                }
+                world().edit().putBoolean("seed_mig41", true).apply();
+                addDefaultGifts();
                 saveDefs();
             } else {
                 final JSONArray arr = new JSONArray(ds);
@@ -2379,6 +2430,16 @@ public class ButterGramOffline {
                     }
                     defs.add(d);
                 }
+            }
+            if (ds != null && !world().getBoolean("seed_mig41", false)) {
+                // v41: drop the old built-in gifts (only ones nobody owns) and add Monkey + Lollipop
+                for (int i = defs.size() - 1; i >= 0; i--) {
+                    final Def od = defs.get(i);
+                    if (od.id >= 7100000000L && od.id < 7100000008L && od.sold == 0) defs.remove(i);
+                }
+                addDefaultGifts();
+                saveDefs();
+                world().edit().putBoolean("seed_mig41", true).apply();
             }
             final JSONArray ba = new JSONArray(world().getString("badges", "[]"));
             for (int i = 0; i < ba.length(); i++) {
