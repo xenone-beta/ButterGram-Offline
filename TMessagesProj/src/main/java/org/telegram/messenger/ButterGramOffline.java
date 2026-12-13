@@ -13,6 +13,7 @@ import org.telegram.tgnet.RequestDelegate;
 import org.telegram.tgnet.RequestDelegateTimestamp;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tgnet.tl.TL_account;
 import org.telegram.tgnet.tl.TL_stars;
 import org.telegram.tgnet.tl.TL_update;
 import org.telegram.ui.Stars.StarsController;
@@ -49,6 +50,7 @@ public class ButterGramOffline {
         String mpath = "";
         String mname = "";
         String mmime = "";
+        String mx = "";
         int mw;
         int mh;
         long mid;
@@ -244,6 +246,7 @@ public class ButterGramOffline {
                 r.mpath = o.optString("mpath", "");
                 r.mname = o.optString("mname", "");
                 r.mmime = o.optString("mmime", "");
+                r.mx = o.optString("mx", "");
                 r.mw = o.optInt("mw", 0);
                 r.mh = o.optInt("mh", 0);
                 r.mid = o.optLong("mid", 0);
@@ -279,6 +282,7 @@ public class ButterGramOffline {
                 o.put("mpath", r.mpath);
                 o.put("mname", r.mname);
                 o.put("mmime", r.mmime);
+                o.put("mx", r.mx);
                 o.put("mw", r.mw);
                 o.put("mh", r.mh);
                 o.put("mid", r.mid);
@@ -707,6 +711,21 @@ public class ButterGramOffline {
         final TLRPC.TL_documentAttributeFilename fn = new TLRPC.TL_documentAttributeFilename();
         fn.file_name = r.mname;
         d.attributes.add(fn);
+        if (r.mx != null && !r.mx.isEmpty()) {
+            final String[] px = r.mx.split("\t", -1);
+            final TLRPC.TL_documentAttributeAudio au = new TLRPC.TL_documentAttributeAudio();
+            au.voice = px[0].equals("V");
+            au.duration = r.mw;
+            if (px.length > 1 && !px[1].isEmpty()) {
+                au.title = px[1];
+                au.flags |= 1;
+            }
+            if (px.length > 2 && !px[2].isEmpty()) {
+                au.performer = px[2];
+                au.flags |= 2;
+            }
+            d.attributes.add(0, au);
+        }
         final File src = new File(r.mpath);
         d.size = src.length();
         if (src.exists()) {
@@ -932,12 +951,332 @@ public class ButterGramOffline {
         return p instanceof TLRPC.TL_inputPeerSelf || (p instanceof TLRPC.TL_inputPeerUser && (p.user_id == selfId() || p.user_id == UserConfig.getInstance(acc()).getClientUserId()));
     }
 
+    // ---------------------------------------------------------------- profile music, chat themes, wallpapers
+
+    private static final java.util.concurrent.ConcurrentHashMap<Long, JSONObject> uploadedMusic = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static JSONObject musicEntry(Rec r) throws Exception {
+        final JSONObject o = new JSONObject();
+        o.put("id", r.mid);
+        o.put("path", r.mpath);
+        o.put("name", r.mname);
+        o.put("mime", r.mmime);
+        o.put("dur", r.mw);
+        final String[] px = r.mx.split("\t", -1);
+        o.put("title", px.length > 1 ? px[1] : "");
+        o.put("perf", px.length > 2 ? px[2] : "");
+        return o;
+    }
+
+    private static JSONArray musicOf(long uid) {
+        try {
+            if (uid != selfId() && !isProfile(uid)) return new JSONArray();
+            return new JSONArray(prefsOf(uid).getString("music", "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    private static TLRPC.Document musicDoc(JSONObject o) throws Exception {
+        final Rec r = new Rec();
+        r.mid = o.getLong("id");
+        r.mpath = o.getString("path");
+        r.mname = o.optString("name", "music.mp3");
+        r.mmime = o.optString("mime", "audio/mpeg");
+        r.mw = o.optInt("dur", 0);
+        r.mx = "A\t" + o.optString("title", "") + "\t" + o.optString("perf", "");
+        r.date = now();
+        return uploadedDoc(r);
+    }
+
+    private static TLRPC.Document firstMusic(long uid) {
+        try {
+            final JSONArray a = musicOf(uid);
+            if (a.length() > 0) return musicDoc(a.getJSONObject(0));
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+        return null;
+    }
+
+    private static final String[][] CT = {
+            // emoji, title, light accent, dark accent, light bg x4, dark bg x4
+            {"🌈", "Rainbow", "3E88F7", "5AA9FF", "DBDDBB", "6BA587", "D5D88D", "88B884", "1E2A3A", "122033", "2B3A55", "0E1726"},
+            {"🐳", "Ocean", "2C8CC9", "4FB4F0", "C5E3F2", "7FBBD9", "A9D8E8", "5FA8C6", "0B2233", "103046", "0A1C2B", "164057"},
+            {"🌸", "Sakura", "D5588C", "F27AAE", "F7D6E3", "E9A9C4", "FBE3EC", "EFB9CF", "35182A", "4A2238", "2A1222", "5A2B45"},
+            {"🍀", "Clover", "3E9B4F", "5CC46F", "D4E8C2", "9BCB8C", "C5E0B1", "86C27A", "142A1A", "1C3A24", "0F2015", "24482E"},
+            {"🔥", "Flame", "E0602B", "FF8450", "FBD9BE", "F0A46F", "FCE0C6", "F4B889", "3A1A10", "52240F", "2B120A", "66300F"},
+            {"🌙", "Midnight", "6A5ACD", "8B7BFF", "D8D4F2", "B3A9E6", "E3DFF7", "C4BBEC", "15122E", "1E1A44", "0E0C22", "2A2460"},
+            {"🍑", "Peach", "E5805B", "FF9F7A", "FBE1D2", "F3B79C", "FDEBDF", "F6C7AE", "3A2218", "502F22", "2B1A12", "633B2B"},
+            {"⭐", "Gold", "C9A227", "F0C94A", "F5EBC2", "E3CF86", "FAF2D2", "ECDC9E", "2E2810", "443A14", "221E0B", "574A18"},
+    };
+
+    private static int hx(String s) {
+        return Integer.parseInt(s, 16);
+    }
+
+    private static TLRPC.TL_wallPaperNoFile gradWall(long id, int c1, int c2, int c3, int c4, int rot, boolean dark) {
+        final TLRPC.TL_wallPaperNoFile w = new TLRPC.TL_wallPaperNoFile();
+        w.id = id;
+        w.dark = dark;
+        w.flags = 4;
+        final TLRPC.TL_wallPaperSettings s = new TLRPC.TL_wallPaperSettings();
+        s.flags = 1 | 16 | 32 | 64;
+        s.background_color = c1;
+        s.second_background_color = c2;
+        s.third_background_color = c3;
+        s.fourth_background_color = c4;
+        s.rotation = rot;
+        w.settings = s;
+        return w;
+    }
+
+    private static TLRPC.TL_themeSettings ctSettings(String[] t, boolean dark, int i) {
+        final TLRPC.TL_themeSettings s = new TLRPC.TL_themeSettings();
+        s.flags = 1 | 2;
+        if (dark) {
+            s.base_theme = new TLRPC.TL_baseThemeNight();
+        } else {
+            s.base_theme = new TLRPC.TL_baseThemeClassic();
+        }
+        final int acc = hx(t[dark ? 3 : 2]);
+        s.accent_color = acc;
+        s.message_colors.add(acc);
+        s.message_colors.add(dark ? (acc & 0xFEFEFE) >> 1 | 0x101010 : Math.max(0, acc - 0x202020));
+        final int o = dark ? 8 : 4;
+        s.wallpaper = gradWall(9200000000L + i * 2 + (dark ? 1 : 0), hx(t[o]), hx(t[o + 1]), hx(t[o + 2]), hx(t[o + 3]), 45, dark);
+        return s;
+    }
+
+    private static TL_account.TL_themes chatThemes() {
+        final TL_account.TL_themes r = new TL_account.TL_themes();
+        r.hash = 7;
+        for (int i = 0; i < CT.length; i++) {
+            final TLRPC.TL_theme th = new TLRPC.TL_theme();
+            th.id = 9100000000L + i;
+            th.access_hash = 1;
+            th.slug = "bgtheme" + i;
+            th.title = CT[i][1];
+            th.for_chat = true;
+            th.emoticon = CT[i][0];
+            th.flags = 8 | 64;
+            th.settings.add(ctSettings(CT[i], false, i));
+            th.settings.add(ctSettings(CT[i], true, i));
+            r.themes.add(th);
+        }
+        return r;
+    }
+
+    private static TL_account.TL_wallPapers wallPapers() {
+        final TL_account.TL_wallPapers r = new TL_account.TL_wallPapers();
+        r.hash = 7;
+        for (int i = 0; i < CT.length; i++) {
+            r.wallpapers.add(gradWall(9300000000L + i, hx(CT[i][4]), hx(CT[i][5]), hx(CT[i][6]), hx(CT[i][7]), 45, false));
+            r.wallpapers.add(gradWall(9400000000L + i, hx(CT[i][8]), hx(CT[i][9]), hx(CT[i][10]), hx(CT[i][11]), 45, true));
+        }
+        return r;
+    }
+
+    private static TLRPC.TL_updates emptyUpd() {
+        final TLRPC.TL_updates u = new TLRPC.TL_updates();
+        u.date = now();
+        u.seq = 0;
+        return u;
+    }
+
+    private static TLRPC.WallPaper wallOf(long peer) {
+        try {
+            final String s = prefs().getString("cw_" + peer, null);
+            if (s == null) return null;
+            final JSONObject o = new JSONObject(s);
+            final TLRPC.TL_wallPaperNoFile w = gradWall(o.getLong("id"), o.optInt("c1"), o.optInt("c2"), o.optInt("c3"), o.optInt("c4"), o.optInt("rot"), o.optBoolean("dark"));
+            return w;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static TLObject answerExtras57(int account, TLObject req) {
+        if (req instanceof TL_account.getChatThemes) {
+            return chatThemes();
+        }
+        if (req instanceof TL_account.getWallPapers) {
+            return wallPapers();
+        }
+        if (req instanceof TL_account.Tl_getUniqueGiftChatThemes) {
+            final TL_account.Tl_chatThemes ct = new TL_account.Tl_chatThemes();
+            ct.hash = 1;
+            ct.themes = new ArrayList<>();
+            ct.chats = new ArrayList<>();
+            ct.users = new ArrayList<>();
+            return ct;
+        }
+        if (req instanceof TLRPC.TL_messages_setChatTheme) {
+            final TLRPC.TL_messages_setChatTheme q = (TLRPC.TL_messages_setChatTheme) req;
+            final long to = toId(q.peer);
+            final String em = q.theme instanceof TLRPC.Tl_inputChatTheme ? ((TLRPC.Tl_inputChatTheme) q.theme).emoticon : "";
+            if (em == null || em.isEmpty()) {
+                prefs().edit().remove("ct_" + to).apply();
+            } else {
+                prefs().edit().putString("ct_" + to, em).apply();
+            }
+            log("chat theme " + to + " = " + em);
+            return emptyUpd();
+        }
+        if (req instanceof TLRPC.TL_messages_setChatWallPaper) {
+            final TLRPC.TL_messages_setChatWallPaper q = (TLRPC.TL_messages_setChatWallPaper) req;
+            final long to = toId(q.peer);
+            try {
+                if (q.revert || (q.wallpaper == null && q.settings == null)) {
+                    prefs().edit().remove("cw_" + to).apply();
+                } else if (q.settings != null) {
+                    final JSONObject o = new JSONObject();
+                    o.put("id", q.wallpaper instanceof TLRPC.TL_inputWallPaperNoFile ? ((TLRPC.TL_inputWallPaperNoFile) q.wallpaper).id : 9300000000L);
+                    o.put("c1", q.settings.background_color);
+                    o.put("c2", q.settings.second_background_color);
+                    o.put("c3", q.settings.third_background_color);
+                    o.put("c4", q.settings.fourth_background_color);
+                    o.put("rot", q.settings.rotation);
+                    o.put("dark", false);
+                    prefs().edit().putString("cw_" + to, o.toString()).apply();
+                }
+            } catch (Throwable t) {
+                log("wallpaper save failed: " + t);
+            }
+            log("chat wallpaper " + to);
+            return emptyUpd();
+        }
+        if (req instanceof TL_account.installWallPaper || req instanceof TL_account.saveWallPaper) {
+            return new TLRPC.TL_boolTrue();
+        }
+        if (req instanceof TLRPC.TL_messages_uploadMedia) {
+            final TLRPC.TL_messages_uploadMedia q = (TLRPC.TL_messages_uploadMedia) req;
+            if (q.media instanceof TLRPC.TL_inputMediaUploadedDocument && q.media.file != null) {
+                try {
+                    String fname = "audio.mp3";
+                    int dur = 0;
+                    String title = "";
+                    String perf = "";
+                    for (TLRPC.DocumentAttribute at : q.media.attributes) {
+                        if (at instanceof TLRPC.TL_documentAttributeFilename && at.file_name != null) fname = at.file_name;
+                        if (at instanceof TLRPC.TL_documentAttributeAudio) {
+                            dur = (int) ((TLRPC.TL_documentAttributeAudio) at).duration;
+                            if (((TLRPC.TL_documentAttributeAudio) at).title != null) title = ((TLRPC.TL_documentAttributeAudio) at).title;
+                            if (((TLRPC.TL_documentAttributeAudio) at).performer != null) perf = ((TLRPC.TL_documentAttributeAudio) at).performer;
+                        }
+                    }
+                    final File got = assemble(q.media.file.id, Math.max(1, q.media.file.parts), fname);
+                    if (got != null && got.exists()) {
+                        final JSONObject o = new JSONObject();
+                        final long did = 8000000000000L + (random.nextLong() & 0xffffffffL);
+                        o.put("id", did);
+                        o.put("path", got.getAbsolutePath());
+                        o.put("name", fname);
+                        o.put("mime", q.media.mime_type == null ? "audio/mpeg" : q.media.mime_type);
+                        o.put("dur", dur);
+                        o.put("title", title);
+                        o.put("perf", perf);
+                        uploadedMusic.put(did, o);
+                        final TLRPC.TL_messageMediaDocument mm = new TLRPC.TL_messageMediaDocument();
+                        mm.flags = 1;
+                        mm.document = musicDoc(o);
+                        return mm;
+                    }
+                } catch (Throwable t) {
+                    log("uploadMedia failed: " + t);
+                }
+            }
+            return null;
+        }
+        if (req instanceof TLRPC.TL_account_saveMusic) {
+            final TLRPC.TL_account_saveMusic q = (TLRPC.TL_account_saveMusic) req;
+            try {
+                final long did = q.id.id;
+                final JSONArray old = musicOf(selfId());
+                final ArrayList<JSONObject> l = new ArrayList<>();
+                JSONObject me = null;
+                for (int i = 0; i < old.length(); i++) {
+                    final JSONObject o = old.getJSONObject(i);
+                    if (o.getLong("id") == did) me = o;
+                    else l.add(o);
+                }
+                if (!q.unsave) {
+                    if (me == null) me = uploadedMusic.get(did);
+                    if (me == null) {
+                        for (Rec r : records) {
+                            if (r.mid == did && r.mpath != null && !r.mpath.isEmpty()) {
+                                me = musicEntry(r);
+                                break;
+                            }
+                        }
+                    }
+                    if (me == null) throw new IllegalStateException("ERR:DOCUMENT_INVALID");
+                    int at = 0;
+                    if (q.after_id != null) {
+                        for (int i = 0; i < l.size(); i++) {
+                            if (l.get(i).getLong("id") == q.after_id.id) at = i + 1;
+                        }
+                    }
+                    l.add(at, me);
+                }
+                final JSONArray out = new JSONArray();
+                for (JSONObject o : l) out.put(o);
+                prefs().edit().putString("music", out.toString()).apply();
+                log("profile music " + (q.unsave ? "removed " : "saved ") + did + " total=" + l.size());
+            } catch (IllegalStateException e) {
+                throw e;
+            } catch (Throwable t) {
+                log("saveMusic failed: " + t);
+            }
+            return new TLRPC.TL_boolTrue();
+        }
+        if (req instanceof TLRPC.TL_getSavedMusic || req instanceof TL_account.getSavedMusicByID) {
+            final long uid = inputUserId(req instanceof TLRPC.TL_getSavedMusic ? ((TLRPC.TL_getSavedMusic) req).id : ((TL_account.getSavedMusicByID) req).id);
+            final JSONArray a = musicOf(uid);
+            final TLRPC.TL_savedMusic r = new TLRPC.TL_savedMusic();
+            r.count = a.length();
+            try {
+                if (req instanceof TLRPC.TL_getSavedMusic) {
+                    final int off = ((TLRPC.TL_getSavedMusic) req).offset;
+                    final int lim = ((TLRPC.TL_getSavedMusic) req).limit;
+                    for (int i = off; i < a.length() && r.documents.size() < Math.max(1, lim); i++) {
+                        r.documents.add(musicDoc(a.getJSONObject(i)));
+                    }
+                } else {
+                    for (TLRPC.InputDocument idc : ((TL_account.getSavedMusicByID) req).documents) {
+                        for (int i = 0; i < a.length(); i++) {
+                            if (a.getJSONObject(i).getLong("id") == idc.id) r.documents.add(musicDoc(a.getJSONObject(i)));
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                log("getSavedMusic failed: " + t);
+            }
+            return r;
+        }
+        if (req instanceof TL_account.getSavedMusicIds) {
+            final TL_account.TL_savedMusicIds r = new TL_account.TL_savedMusicIds();
+            try {
+                final JSONArray a = musicOf(selfId());
+                for (int i = 0; i < a.length(); i++) r.ids.add(a.getJSONObject(i).getLong("id"));
+            } catch (Throwable t) {
+                log("getSavedMusicIds failed: " + t);
+            }
+            return r;
+        }
+        return null;
+    }
+
     private static TLObject answer(int account, TLObject req) {
         load();
         aucTick();
         offersTick(account);
         final String name = req.getClass().getSimpleName();
 
+        final TLObject x57 = answerExtras57(account, req);
+        if (x57 != null) {
+            return x57;
+        }
         final TLObject stkRes = answerStickers(account, req);
         if (stkRes != null) {
             return stkRes;
@@ -1283,6 +1622,21 @@ public class ButterGramOffline {
             if (f.bot_verification == null) {
                 f.bot_verification = verOf(uid);
                 if (f.bot_verification != null) f.flags2 |= (1 << 17);
+            }
+            final TLRPC.Document pm57 = firstMusic(uid);
+            if (pm57 != null) {
+                f.saved_music = pm57;
+                f.flags2 |= (1 << 21);
+            }
+            final String cth = prefs().getString("ct_" + uid, "");
+            if (!cth.isEmpty()) {
+                f.theme = TLRPC.ChatTheme.ofEmoticon(cth);
+                f.flags |= (1 << 15);
+            }
+            final TLRPC.WallPaper cwp = wallOf(uid);
+            if (cwp != null) {
+                f.wallpaper = cwp;
+                f.flags |= (1 << 24);
             }
             f.notify_settings = new TLRPC.TL_peerNotifySettings();
             f.settings = new TLRPC.TL_peerSettings();
@@ -6644,6 +6998,13 @@ public class ButterGramOffline {
             r.mpath = got.getAbsolutePath();
             r.mmime = media.mime_type == null ? "" : media.mime_type;
             r.mkind = "doc";
+            for (TLRPC.DocumentAttribute at : media.attributes) {
+                if (at instanceof TLRPC.TL_documentAttributeAudio) {
+                    final TLRPC.TL_documentAttributeAudio au = (TLRPC.TL_documentAttributeAudio) at;
+                    r.mx = (au.voice ? "V" : "A") + "\t" + (au.title == null ? "" : au.title) + "\t" + (au.performer == null ? "" : au.performer);
+                    r.mw = (int) au.duration;
+                }
+            }
             if (media instanceof TLRPC.TL_inputMediaUploadedPhoto) {
                 final android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
                 o.inJustDecodeBounds = true;

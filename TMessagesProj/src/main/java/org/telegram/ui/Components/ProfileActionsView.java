@@ -310,12 +310,15 @@ public class ProfileActionsView extends View {
                 final float ctop = AndroidUtilities.rectTmp.top + dp(1);
                 AndroidUtilities.rectTmp.set(ccx - d / 2f, ctop, ccx + d / 2f, ctop + d);
                 final float ga = action.getAlpha() * alphaFraction1;
+                // light theme: dark tint so the circles are visible on a light background
+                final float wf = !isButtonColorLight() ? 1f : MathUtils.clamp((parentExpanded - 0.75f) / 0.25f, 0, 1);
+                final int tint = ColorUtils.blendARGB(Color.BLACK, Color.WHITE, wf) | 0xFF000000;
                 buttergramPaint.setStyle(android.graphics.Paint.Style.FILL);
-                buttergramPaint.setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(0xFFFFFFFF, (int) (0xFF * 0.17f * ga)));
+                buttergramPaint.setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(tint, (int) (0xFF * (0.08f + 0.09f * wf) * ga)));
                 canvas.drawCircle(ccx, ctop + d / 2f, d / 2f, buttergramPaint);
                 buttergramPaint.setStyle(android.graphics.Paint.Style.STROKE);
                 buttergramPaint.setStrokeWidth(dp(0.7f));
-                buttergramPaint.setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(0xFFFFFFFF, (int) (0xFF * 0.22f * ga)));
+                buttergramPaint.setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(tint, (int) (0xFF * (0.16f + 0.06f * wf) * ga)));
                 canvas.drawCircle(ccx, ctop + d / 2f, d / 2f - dp(0.35f), buttergramPaint);
                 continue;
             }
