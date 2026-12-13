@@ -4101,8 +4101,10 @@ public class ButterGramOffline {
             }
             d.size = out.length();
             copyFile(out, FileLoader.getInstance(account).getPathToAttach(d, false));
-            if (!ext.equals("tgs")) {
-                // static custom emoji are drawn from document.thumbs, so a document without a thumb stays invisible
+            {
+                // static custom emoji are drawn from document.thumbs, so a document without a thumb stays invisible;
+                // an animated sticker is only treated as one (isAnimatedStickerDocument) when it has a thumb too,
+                // which is what the profile pattern (static preview) needs
                 final TLRPC.TL_photoSize ps = new TLRPC.TL_photoSize();
                 ps.type = "m";
                 ps.w = 512;
@@ -4114,7 +4116,20 @@ public class ButterGramOffline {
                 ps.location.dc_id = 2;
                 final File tf = FileLoader.getInstance(account).getPathToAttach(ps, false);
                 tf.getParentFile().mkdirs();
-                copyFile(out, tf);
+                if (ext.equals("tgs")) {
+                    if (!tf.exists() || tf.length() == 0) {
+                        final Bitmap tb = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+                        try (FileOutputStream os = new FileOutputStream(tf)) {
+                            tb.compress(Bitmap.CompressFormat.WEBP, 100, os);
+                        }
+                        tb.recycle();
+                    }
+                    ps.w = 16;
+                    ps.h = 16;
+                    ps.size = (int) tf.length();
+                } else {
+                    copyFile(out, tf);
+                }
                 d.thumbs.add(ps);
             }
             final File fin = FileLoader.getInstance(account).getPathToAttach(d, false);
@@ -4133,7 +4148,7 @@ public class ButterGramOffline {
     private static int getFileLogs;
 
     // v46: new namespace so the client cannot reuse a stale cached copy of the old pattern documents
-    private static final long STATUS_PAT = 8000000000000L;
+    private static final long STATUS_PAT = 9000000000000L;
 
     private static TLRPC.Document emojiDoc(int account, long id) {
         final long base = id >= STATUS_PAT && id < STATUS_PAT * 2 ? id - STATUS_PAT : id;
