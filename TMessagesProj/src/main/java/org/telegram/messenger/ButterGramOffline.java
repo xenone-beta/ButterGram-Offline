@@ -2444,7 +2444,7 @@ public class ButterGramOffline {
                 v.objects.add(ed);
                 boolean known = false;
                 for (Def kd : defs) {
-                    final long kb = id >= STATUS_PAT && id < STATUS_PAT * 2 ? id - STATUS_PAT : id;
+                    final long kb = patBase(id);
                     if (kd.id == kb || patternId(kd) == kb) known = true;
                     for (Attr ka : kd.attrs) {
                         if ((ka.kind < 2 || ka.kind == 3) && attrDocId(kd, ka) == kb) known = true;
@@ -4146,10 +4146,16 @@ public class ButterGramOffline {
     private static int getFileLogs;
 
     // v46: new namespace so the client cannot reuse a stale cached copy of the old pattern documents
-    private static final long STATUS_PAT = 9500000000000L;
+    private static final long STATUS_PAT = 11000000000000L;
+
+    // real ids are < 1e12; every status offset is a multiple of 1e12 except v50's 9.5e12
+    private static long patBase(long v) {
+        if (v >= 10000000000000L && v < 11000000000000L) return v - 9500000000000L;
+        return v % 1000000000000L;
+    }
 
     private static TLRPC.Document emojiDoc(int account, long id) {
-        final long base = id >= STATUS_PAT && id < STATUS_PAT * 2 ? id - STATUS_PAT : id;
+        final long base = patBase(id);
         for (Def d : defs) {
             if (d.id == base) return makeDoc(account, id, d.glyph, false, d.file);
             if (patternId(d) == base) return makeDoc(account, id, d.glyph, true, d.file);
@@ -6427,7 +6433,7 @@ public class ButterGramOffline {
                 c.title = o.optString("title", "");
                 c.slug = o.optString("slug", "");
                 long pd0 = o.optLong("pdoc");
-                if (pd0 != 0) pd0 = (pd0 % 1000000000000L) + STATUS_PAT;
+                if (pd0 != 0) pd0 = patBase(pd0) + STATUS_PAT;
                 c.pattern_document_id = pd0;
                 c.center_color = o.optInt("c1");
                 c.edge_color = o.optInt("c2");
