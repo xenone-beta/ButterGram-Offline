@@ -25,6 +25,7 @@ import androidx.core.view.WindowInsetsCompat;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.BuildVars;
 import org.telegram.messenger.FileLog;
+import org.telegram.ui.Components.SideMenuView;
 
 public class DrawerLayoutContainer extends FrameLayout {
 
@@ -52,12 +53,81 @@ public class DrawerLayoutContainer extends FrameLayout {
     }
 
     public boolean onTouchEvent(MotionEvent ev) {
-        return false;
+        return menuTracking;
+    }
+
+    private SideMenuView menu;
+    private boolean menuTracking, menuAnimating;
+    private float downX, downY;
+
+    public boolean isMenuOpen() {
+        return menu != null;
+    }
+
+    public void openMenu() {
+        if (menu != null || menuAnimating) return;
+        menu = new SideMenuView(getContext(), new SideMenuView.Host() {
+            @Override
+            public INavigationLayout navigation() {
+                return parentActionBarLayout;
+            }
+
+            @Override
+            public void closeMenu() {
+                DrawerLayoutContainer.this.closeMenu();
+            }
+        });
+        addView(menu, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        final View panel = menu.getPanelView();
+        final View scrim = menu.getScrim();
+        final int w = menu.getPanelWidth();
+        panel.setTranslationX(-w);
+        scrim.setAlpha(0f);
+        menuAnimating = true;
+        panel.animate().translationX(0).setDuration(220).withEndAction(() -> menuAnimating = false).start();
+        scrim.animate().alpha(1f).setDuration(220).start();
+    }
+
+    public void closeMenu() {
+        final SideMenuView m = menu;
+        if (m == null) return;
+        menu = null;
+        menuAnimating = true;
+        m.getScrim().animate().alpha(0f).setDuration(180).start();
+        m.getPanelView().animate().translationX(-m.getPanelWidth()).setDuration(180).withEndAction(() -> {
+            menuAnimating = false;
+            removeView(m);
+        }).start();
     }
 
     @Override
     public boolean onInterceptTouchEvent(MotionEvent ev) {
-        return parentActionBarLayout.checkTransitionAnimation();
+        if (parentActionBarLayout == null) return false;
+        if (parentActionBarLayout.checkTransitionAnimation()) return true;
+        if (menu == null && !menuAnimating) {
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = ev.getX();
+                    downY = ev.getY();
+                    menuTracking = false;
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (!menuTracking && downX < AndroidUtilities.dp(20)
+                            && ev.getX() - downX > AndroidUtilities.dp(18)
+                            && Math.abs(ev.getY() - downY) < (ev.getX() - downX) * 0.6f
+                            && parentActionBarLayout.getFragmentStack().size() <= 1) {
+                        menuTracking = true;
+                        openMenu();
+                        return true;
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    menuTracking = false;
+                    break;
+            }
+        }
+        return false;
     }
 
     @Override
