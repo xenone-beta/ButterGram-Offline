@@ -451,6 +451,7 @@ final class WalletGiftStickers extends View {
 
     public static boolean isCardBgGift(int currentAccount, String slug) {
         if (TextUtils.isEmpty(slug)) return false;
+        if (org.telegram.messenger.ButterGramOffline.ENABLED) return true;
         final int dash = slug.lastIndexOf('-');
         final java.util.Set<String> collections = AppGlobalConfig.getInstance(currentAccount).walletCardBgGifts.get();
         return collections != null && collections.contains(dash > 0 ? slug.substring(0, dash) : slug);
