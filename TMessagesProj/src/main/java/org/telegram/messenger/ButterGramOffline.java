@@ -495,6 +495,31 @@ public class ButterGramOffline {
                 FileLog.e(t);
             }
         }
+        if (r.mkind.equals("tonrx")) {
+            long nano = 0;
+            try {
+                nano = Long.parseLong(r.mx);
+            } catch (Exception ignore) {
+            }
+            final TLRPC.TL_messageService ms = new TLRPC.TL_messageService();
+            ms.id = r.id;
+            ms.date = r.date;
+            ms.out = false;
+            ms.unread = unread;
+            ms.peer_id = peerOf(r.peer);
+            ms.dialog_id = r.peer;
+            ms.from_id = peer(r.peer);
+            ms.flags = 256;
+            final TLRPC.TL_messageActionGiftTon ac = new TLRPC.TL_messageActionGiftTon();
+            ac.flags = 1;
+            ac.currency = "USD";
+            ac.amount = nano * 90 / 1_000_000_000L;
+            ac.cryptoCurrency = "TON";
+            ac.cryptoAmount = nano;
+            ac.transaction_id = r.mname;
+            ms.action = ac;
+            return ms;
+        }
         if (r.mkind.equals("chcreate")) {
             final Chat cc = chatById(-r.peer);
             final TLRPC.TL_messageService ms = new TLRPC.TL_messageService();
@@ -1368,7 +1393,7 @@ public class ButterGramOffline {
 
     /** Called by the client when the wallet password has to be set/checked. 0 = ok, 1 = wrong, 2 = not set yet. */
     public static boolean walletPasswordSet() {
-        return !world().getString("wallet_pass", "").isEmpty();
+        return pwHas(prefs());
     }
 
     private static String passHash(String p) {
@@ -1383,8 +1408,152 @@ public class ButterGramOffline {
     }
 
     public static boolean walletPasswordCheck(String p) {
-        final String cur = world().getString("wallet_pass", "");
-        return !cur.isEmpty() && cur.equals(passHash(p == null ? "" : p));
+        try {
+            final SharedPreferences sp = prefs();
+            if (!pwHas(sp)) return false;
+            final byte[] v = SRPHelper.getVBytes((p == null ? "" : p).getBytes("UTF-8"), pwAlgo(sp));
+            return v != null && java.util.Arrays.equals(v, android.util.Base64.decode(sp.getString("pw_v", ""), android.util.Base64.NO_WRAP));
+        } catch (Exception e) {
+            FileLog.e(e);
+            return false;
+        }
+    }
+
+    // ---------------------------------------------------------------- v61: two-step verification (SRP)
+
+    private static final String SRP_P_HEX = "c71caeb9c6b1c9048e6c522f70f13f73980d40238e3e21c14934d037563d930f48198a0aa7c14058229493d22530f4dbfa336f6e0ac925139543aed44cce7c3720fd51f69458705ac68cd4fe6b6b13abdc9746512969328454f18faf8c595f642477fe96bb2a941d5bcd1d4ac8cc49880708fa9b378e3c4f3a9060bee67cf9a4a4a695811051907e162753b56b0f6b410dba74d8a84b2a14b3144e0ef1284754fd17ed950d5965b4b9dd46582db1178d169c6bc465b0d6ff9ca3928fef5b9ae4e418fc15e83ebea0f87fa9ff5eed70050ded2849f47bf959d956850ce929851f0d8115f635b105ee2e4e15d04b2454bf6f4fadf034b10403119cd8e3b92fcc5b";
+    private static final java.util.HashMap<Long, java.math.BigInteger[]> srpSessions = new java.util.HashMap<>();
+
+    private static byte[] srpPBytes() {
+        return SRPHelper.getBigIntegerBytes(new java.math.BigInteger(SRP_P_HEX, 16));
+    }
+
+    private static boolean pwHas(SharedPreferences sp) {
+        return !sp.getString("pw_v", "").isEmpty();
+    }
+
+    private static SharedPreferences pwPrefs(int account) {
+        final long pend = world().getLong("pwpend_" + account, -1);
+        return pend >= 0 ? prefsOf(pend) : prefs();
+    }
+
+    private static TLRPC.TL_passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow pwAlgo(SharedPreferences sp) {
+        final TLRPC.TL_passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow a = new TLRPC.TL_passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow();
+        a.salt1 = android.util.Base64.decode(sp.getString("pw_s1", ""), android.util.Base64.NO_WRAP);
+        a.salt2 = android.util.Base64.decode(sp.getString("pw_s2", ""), android.util.Base64.NO_WRAP);
+        a.g = sp.getInt("pw_g", 3);
+        a.p = srpPBytes();
+        return a;
+    }
+
+    private static TL_account.Password pwInfo(SharedPreferences sp) {
+        final TL_account.TL_password r = new TL_account.TL_password();
+        final TLRPC.TL_passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow na = new TLRPC.TL_passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow();
+        na.salt1 = new byte[32];
+        na.salt2 = new byte[32];
+        random.nextBytes(na.salt1);
+        random.nextBytes(na.salt2);
+        na.g = 3;
+        na.p = srpPBytes();
+        r.new_algo = na;
+        r.new_secure_algo = new TLRPC.TL_securePasswordKdfAlgoUnknown();
+        r.secure_random = new byte[32];
+        random.nextBytes(r.secure_random);
+        if (pwHas(sp)) {
+            r.has_password = true;
+            r.flags |= 4;
+            r.current_algo = pwAlgo(sp);
+            final java.math.BigInteger p = new java.math.BigInteger(1, srpPBytes());
+            final java.math.BigInteger g = java.math.BigInteger.valueOf(sp.getInt("pw_g", 3));
+            final java.math.BigInteger v = new java.math.BigInteger(1, android.util.Base64.decode(sp.getString("pw_v", ""), android.util.Base64.NO_WRAP));
+            final java.math.BigInteger k = new java.math.BigInteger(1, Utilities.computeSHA256(srpPBytes(), SRPHelper.getBigIntegerBytes(g)));
+            final byte[] bb = new byte[256];
+            random.nextBytes(bb);
+            final java.math.BigInteger b = new java.math.BigInteger(1, bb);
+            final java.math.BigInteger B = k.multiply(v).add(g.modPow(b, p)).mod(p);
+            r.srp_B = SRPHelper.getBigIntegerBytes(B);
+            r.srp_id = random.nextLong() & 0x7fffffffffffffffL;
+            srpSessions.put(r.srp_id, new java.math.BigInteger[]{b, B});
+            final String h = sp.getString("pw_hint", "");
+            if (!h.isEmpty()) {
+                r.hint = h;
+                r.flags |= 8;
+            }
+        }
+        return r;
+    }
+
+    private static boolean pwVerify(SharedPreferences sp, TLRPC.InputCheckPasswordSRP in) {
+        if (!pwHas(sp)) return true;
+        if (!(in instanceof TLRPC.TL_inputCheckPasswordSRP)) return false;
+        try {
+            final TLRPC.TL_inputCheckPasswordSRP c = (TLRPC.TL_inputCheckPasswordSRP) in;
+            final java.math.BigInteger[] s = srpSessions.remove(c.srp_id);
+            if (s == null) return false;
+            final byte[] pb = srpPBytes();
+            final java.math.BigInteger p = new java.math.BigInteger(1, pb);
+            final int gi = sp.getInt("pw_g", 3);
+            final java.math.BigInteger g = java.math.BigInteger.valueOf(gi);
+            final byte[] gBytes = SRPHelper.getBigIntegerBytes(g);
+            final java.math.BigInteger v = new java.math.BigInteger(1, android.util.Base64.decode(sp.getString("pw_v", ""), android.util.Base64.NO_WRAP));
+            final java.math.BigInteger A = new java.math.BigInteger(1, c.A);
+            if (A.signum() <= 0 || A.compareTo(p) >= 0) return false;
+            final byte[] aB = SRPHelper.getBigIntegerBytes(A);
+            final byte[] bB = SRPHelper.getBigIntegerBytes(s[1]);
+            final java.math.BigInteger u = new java.math.BigInteger(1, Utilities.computeSHA256(aB, bB));
+            final java.math.BigInteger S = A.multiply(v.modPow(u, p)).mod(p).modPow(s[0], p);
+            final byte[] K = Utilities.computeSHA256(SRPHelper.getBigIntegerBytes(S));
+            final byte[] ph = Utilities.computeSHA256(pb);
+            final byte[] gh = Utilities.computeSHA256(gBytes);
+            for (int i = 0; i < ph.length; i++) ph[i] = (byte) (ph[i] ^ gh[i]);
+            final byte[] m1 = Utilities.computeSHA256(ph,
+                Utilities.computeSHA256(android.util.Base64.decode(sp.getString("pw_s1", ""), android.util.Base64.NO_WRAP)),
+                Utilities.computeSHA256(android.util.Base64.decode(sp.getString("pw_s2", ""), android.util.Base64.NO_WRAP)),
+                aB, bB, K);
+            return java.util.Arrays.equals(m1, c.M1);
+        } catch (Exception e) {
+            FileLog.e(e);
+            return false;
+        }
+    }
+
+    private static TLObject answerPassword(int account, TLObject req) {
+        if (req instanceof TL_account.getPassword) {
+            return pwInfo(pwPrefs(account));
+        }
+        if (req instanceof TL_account.getPasswordSettings) {
+            if (!pwVerify(pwPrefs(account), ((TL_account.getPasswordSettings) req).password)) {
+                throw new IllegalStateException("ERR:PASSWORD_HASH_INVALID");
+            }
+            return new TL_account.passwordSettings();
+        }
+        if (req instanceof TL_account.updatePasswordSettings) {
+            final TL_account.updatePasswordSettings q = (TL_account.updatePasswordSettings) req;
+            final SharedPreferences sp = prefs();
+            if (!pwVerify(sp, q.password)) {
+                throw new IllegalStateException("ERR:PASSWORD_HASH_INVALID");
+            }
+            final TL_account.passwordInputSettings ns = q.new_settings;
+            if (ns != null && (ns.flags & 1) != 0) {
+                if (ns.new_algo instanceof TLRPC.TL_passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow
+                    && ns.new_password_hash != null && ns.new_password_hash.length > 0) {
+                    final TLRPC.TL_passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow na = (TLRPC.TL_passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow) ns.new_algo;
+                    sp.edit()
+                        .putString("pw_v", android.util.Base64.encodeToString(ns.new_password_hash, android.util.Base64.NO_WRAP))
+                        .putString("pw_s1", android.util.Base64.encodeToString(na.salt1, android.util.Base64.NO_WRAP))
+                        .putString("pw_s2", android.util.Base64.encodeToString(na.salt2, android.util.Base64.NO_WRAP))
+                        .putInt("pw_g", na.g)
+                        .putString("pw_hint", ns.hint == null ? "" : ns.hint)
+                        .apply();
+                    log("2fa: password set");
+                } else {
+                    sp.edit().remove("pw_v").remove("pw_s1").remove("pw_s2").remove("pw_hint").apply();
+                    log("2fa: password removed");
+                }
+            }
+            return new TLRPC.TL_boolTrue();
+        }
+        return null;
     }
 
     public static void walletPasswordStore(String p) {
@@ -1410,6 +1579,9 @@ public class ButterGramOffline {
     }
 
     private static TL_wallet.card walletCardOf(int account, long pid) {
+        if (pid != selfId()) {
+            return asProfile(pid, () -> walletCardOf(account, pid));
+        }
         final TL_wallet.card c = new TL_wallet.card();
         c.address = walletAddrOf(pid);
         final SharedPreferences cp = prefsOf(pid);
@@ -1440,6 +1612,11 @@ public class ButterGramOffline {
             FileLog.e(e);
         }
         return c;
+    }
+
+    private static String formatGram(long nano) {
+        final String s = String.format(java.util.Locale.US, "%.3f", nano / 1e9);
+        return s.replaceAll("0+$", "").replaceAll("\\.$", "");
     }
 
     /** Local GRAM / collectible transfer from the wallet. Returns an error code or null. */
@@ -1474,7 +1651,25 @@ public class ButterGramOffline {
                 wtxAdd(sp, true, amount, 0, walletAddr(), comment);
                 final int ra = slotOf(to);
                 if (ra >= 0) walletPush(ra);
+                final String fromAddr = walletAddr();
+                final Runnable mk = () -> {
+                    final Rec rr = add(SYS_ID, false, "");
+                    rr.mkind = "tonrx";
+                    rr.mx = String.valueOf(amount);
+                    rr.mname = fromAddr;
+                    save();
+                    if (ra >= 0) deliver(ra, rr, true);
+                };
+                if (ra >= 0) {
+                    post(ra, mk, 400);
+                } else {
+                    asProfile(to, () -> {
+                        mk.run();
+                        return 0;
+                    });
+                }
             }
+            sysSay(account, "Вы отправили " + formatGram(amount) + " GRAM" + (to != 0 ? "" : " на внешний адрес") + ".");
             walletPush(account);
             log("wallet send " + amount + " nano to " + address + (to != 0 ? " (profile " + to + ")" : ""));
             return null;
@@ -1532,6 +1727,10 @@ public class ButterGramOffline {
         }
         if (req instanceof TL_wallet.getState) {
             return walletState();
+        }
+        {
+            final TLObject pwr = answerPassword(account, req);
+            if (pwr != null) return pwr;
         }
         if (req instanceof TL_wallet.getGaslessInfo) {
             final TLRPC.TL_updates u = new TLRPC.TL_updates();
@@ -2024,8 +2223,28 @@ public class ButterGramOffline {
             }
             final String pend = world().getString("pend_" + account, "");
             final long pid = pend.isEmpty() ? activeProfile() : profileFor(pend);
+            if (pwHas(prefsOf(pid))) {
+                world().edit().putLong("pwpend_" + account, pid).apply();
+                log("2fa: login needs password, slot " + account + " profile " + pid);
+                throw new IllegalStateException("ERR:SESSION_PASSWORD_NEEDED");
+            }
             world().edit().putLong("slot_" + account, pid).apply();
             log("login slot " + account + " -> profile " + pid + " (pend=" + pend + ")");
+            enter(account);
+            final TLRPC.TL_auth_authorization a = new TLRPC.TL_auth_authorization();
+            a.user = self(account);
+            prefs().edit().putBoolean("logged_in", true).apply();
+            welcome(account);
+            return a;
+        }
+        if (req instanceof TLRPC.TL_auth_checkPassword) {
+            final long pid = world().getLong("pwpend_" + account, -1);
+            if (pid < 0) throw new IllegalStateException("ERR:PASSWORD_HASH_INVALID");
+            if (!pwVerify(prefsOf(pid), ((TLRPC.TL_auth_checkPassword) req).password)) {
+                throw new IllegalStateException("ERR:PASSWORD_HASH_INVALID");
+            }
+            world().edit().remove("pwpend_" + account).putLong("slot_" + account, pid).apply();
+            log("login slot " + account + " -> profile " + pid + " (2fa)");
             enter(account);
             final TLRPC.TL_auth_authorization a = new TLRPC.TL_auth_authorization();
             a.user = self(account);
