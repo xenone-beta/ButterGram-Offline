@@ -1254,7 +1254,7 @@ public class ButterGramOffline {
     private static long profileByWalletAddr(String addr) {
         if (addr == null) return 0;
         for (long pid : allProfiles()) {
-            if (addr.equals(walletAddrOf(pid))) return pid;
+            if (addr.trim().equalsIgnoreCase(walletAddrOf(pid))) return pid;
         }
         return 0;
     }
@@ -3080,6 +3080,12 @@ public class ButterGramOffline {
             wb.value = true;
             wv.value = wb;
             jo.value.add(wv);
+            final TLRPC.TL_jsonObjectValue tu = new TLRPC.TL_jsonObjectValue();
+            tu.key = "ton_usd_rate";
+            final TLRPC.TL_jsonNumber tn = new TLRPC.TL_jsonNumber();
+            tn.value = 0.2;
+            tu.value = tn;
+            jo.value.add(tu);
             r.config = jo;
             return r;
         }
@@ -8841,6 +8847,12 @@ public class ButterGramOffline {
                     log("local message " + from + " -> " + to + " slot " + slot);
                     if (slot >= 0) {
                         deliver(slot, r, true);
+                    }
+                    if (mine.paid > 0) {
+                        final Rec sv = add(SYS_ID, false, "Вам написали платное сообщение (" + mine.paid + " звёзд). Начислено: " + (mine.paid * 85 / 100) + " звёзд.");
+                        save();
+                        if (slot >= 0) deliver(slot, sv, true);
+                        log("paid notice to profile " + to + " slot " + slot);
                     }
                 } catch (Throwable t) {
                     FileLog.e(t);
