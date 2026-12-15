@@ -1668,6 +1668,16 @@ public class GramWallet implements GramWalletStreaming.IGramWalletStreamingSubsc
     private void send(TLRPC.User user, String address, long amount, String comment, byte[] comment_recipient_public_key,
                       TL_wallet.nftItem collectible, String domain, Utilities.Callback<String> whenSent,
                       Utilities.Callback<TL_wallet.walletTransaction> whenQueued, GramWalletTonConnect.Transaction raw) {
+        if (org.telegram.messenger.ButterGramOffline.ENABLED) {
+            final String err = org.telegram.messenger.ButterGramOffline.walletSend(currentAccount, address, amount, comment, collectible);
+            AndroidUtilities.runOnUIThread(() -> {
+                if (whenSent != null) whenSent.run(err);
+                else if (err != null) BulletinFactory.showError(err);
+                getTransactions().invalidate();
+                getCollectibles().invalidate();
+            }, 300);
+            return;
+        }
         final String sourceAddress = getAddress();
         log("send to " + address + ", amount " + amount + ", when ready...");
         whenReady(() -> {
@@ -2100,6 +2110,10 @@ public class GramWallet implements GramWalletStreaming.IGramWalletStreamingSubsc
 
     public void makeSureSecretPhraseBackedUpLocally(boolean sheet, boolean progress, Utilities.Callback<String /* error */> whenDone) {
         whenReady(() -> {
+            if (org.telegram.messenger.ButterGramOffline.ENABLED) {
+                whenDone.run(null);
+                return;
+            }
             final TL_wallet.TL_walletState state = (TL_wallet.TL_walletState) this.state;
             if (storage != null && TextUtils.equals(storage.getAddress(), state.address) && storage.containsSecretPhrase(state.public_key)) {
                 whenDone.run(null);

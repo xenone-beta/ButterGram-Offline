@@ -1243,8 +1243,20 @@ public class ButterGramOffline {
         }
     }
 
+    private static String walletAddrOf(long pid) {
+        return "UQ" + walletB64("bg-wallet-" + pid, 46);
+    }
+
     private static String walletAddr() {
-        return "UQ" + walletB64("bg-wallet-" + selfId(), 46);
+        return walletAddrOf(selfId());
+    }
+
+    private static long profileByWalletAddr(String addr) {
+        if (addr == null) return 0;
+        for (long pid : allProfiles()) {
+            if (addr.equals(walletAddrOf(pid))) return pid;
+        }
+        return 0;
     }
 
     private static String nftAddr(long uid) {
@@ -1279,9 +1291,15 @@ public class ButterGramOffline {
     }
 
     private static void wtxAdd(boolean incoming, long amount, long uid) {
+        wtxAdd(prefs(), incoming, amount, uid, "", "");
+    }
+
+    private static void wtxAdd(SharedPreferences sp, boolean incoming, long amount, long uid, String peerAddr, String comment) {
         try {
-            final JSONArray arr = new JSONArray(prefs().getString("wtx", "[]"));
+            final JSONArray arr = new JSONArray(sp.getString("wtx", "[]"));
             final JSONObject o = new JSONObject();
+            o.put("peer", peerAddr == null ? "" : peerAddr);
+            o.put("comment", comment == null ? "" : comment);
             o.put("id", Long.toHexString(random.nextLong() & 0xffffffffffffL));
             o.put("date", now());
             o.put("in", incoming);
@@ -1290,7 +1308,7 @@ public class ButterGramOffline {
             final JSONArray out = new JSONArray();
             out.put(o);
             for (int i = 0; i < arr.length() && out.length() < 200; i++) out.put(arr.get(i));
-            prefs().edit().putString("wtx", out.toString()).apply();
+            sp.edit().putString("wtx", out.toString()).apply();
         } catch (Exception e) {
             FileLog.e(e);
         }
@@ -1364,7 +1382,104 @@ public class ButterGramOffline {
         return true;
     }
 
+    private static TL_wallet.card walletCard(int account) {
+        final TL_wallet.card c = new TL_wallet.card();
+        c.address = walletAddr();
+        c.balance = walletBalance();
+        try {
+            final JSONArray arr = new JSONArray(prefs().getString("wcard", "[]"));
+            final String bg = prefs().getString("wcard_bg", "");
+            for (int i = 0; i < arr.length(); i++) {
+                final JSONObject o = arr.getJSONObject(i);
+                final MyGift m = giftByNft(o.getString("a"));
+                if (m == null) continue;
+                final TL_wallet.nftItem n = nftOf(account, m);
+                if (n == null) continue;
+                final TL_wallet.cardSticker cs = new TL_wallet.cardSticker();
+                final org.telegram.tgnet.tl.TL_stories.TL_mediaAreaCoordinates co = new org.telegram.tgnet.tl.TL_stories.TL_mediaAreaCoordinates();
+                co.x = o.optDouble("x");
+                co.y = o.optDouble("y");
+                co.w = o.optDouble("w");
+                co.h = o.optDouble("h");
+                co.rotation = o.optDouble("r");
+                co.radius = o.optDouble("rad");
+                cs.coordinates = co;
+                cs.nft = n;
+                c.stickers.add(cs);
+                if (o.getString("a").equals(bg)) c.bg_nft_item = n;
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+        return c;
+    }
+
+    /** Local GRAM / collectible transfer from the wallet. Returns an error code or null. */
+    public static String walletSend(int account, String address, long amount, String comment, TL_wallet.nftItem nft) {
+        try {
+            final long to = profileByWalletAddr(address);
+            if (nft != null) {
+                final MyGift m = giftByNft(nft.address);
+                if (m == null) return "NFT_NOT_FOUND";
+                wtxAdd(prefs(), false, 0, m.uid, address, comment);
+                if (to != 0 && to != selfId()) {
+                    m.wallet = false;
+                    m.wkeep = false;
+                    transferGift(account, m, to);
+                    return null;
+                } else if (to == 0) {
+                    myGifts.remove(m);
+                }
+                saveMyGifts();
+                refreshGifts(account);
+                walletPush(account);
+                return null;
+            }
+            if (amount <= 0) return "AMOUNT_INVALID";
+            final long bal = walletBalance();
+            if (bal < amount) return "INSUFFICIENT_FUNDS";
+            prefs().edit().putLong("wbal", bal - amount).apply();
+            wtxAdd(prefs(), false, amount, 0, address, comment);
+            if (to != 0 && to != selfId()) {
+                final SharedPreferences sp = prefsOf(to);
+                sp.edit().putLong("wbal", sp.getLong("wbal", 0) + amount).apply();
+                wtxAdd(sp, true, amount, 0, walletAddr(), comment);
+                final int ra = slotOf(to);
+                if (ra >= 0) walletPush(ra);
+            }
+            walletPush(account);
+            log("wallet send " + amount + " nano to " + address + (to != 0 ? " (profile " + to + ")" : ""));
+            return null;
+        } catch (Exception e) {
+            FileLog.e(e);
+            return "NULL_ERROR";
+        }
+    }
+
     private static TLObject answerWallet(int account, TLObject req) {
+        if (req instanceof TL_wallet.setCardStickers) {
+            final TL_wallet.setCardStickers q = (TL_wallet.setCardStickers) req;
+            try {
+                final JSONArray arr = new JSONArray();
+                for (TL_wallet.inputWalletCardSticker s : q.stickers) {
+                    final JSONObject o = new JSONObject();
+                    o.put("a", s.nft_address);
+                    if (s.coordinates != null) {
+                        o.put("x", s.coordinates.x);
+                        o.put("y", s.coordinates.y);
+                        o.put("w", s.coordinates.w);
+                        o.put("h", s.coordinates.h);
+                        o.put("r", s.coordinates.rotation);
+                        o.put("rad", s.coordinates.radius);
+                    }
+                    arr.put(o);
+                }
+                prefs().edit().putString("wcard", arr.toString()).putString("wcard_bg", q.bg_nft_address == null ? "" : q.bg_nft_address).apply();
+            } catch (Exception e) {
+                FileLog.e(e);
+            }
+            return walletCard(account);
+        }
         if (req instanceof TL_wallet.getState) {
             return walletState();
         }
@@ -1406,9 +1521,18 @@ public class ButterGramOffline {
                         t.fee = 0;
                         t.date = o.getInt("date");
                         t.tx_hash = o.getString("id") + o.getString("id");
-                        final TL_wallet.walletTransactionPeerTelegramGift pg = new TL_wallet.walletTransactionPeerTelegramGift();
-                        pg.own_profile = true;
-                        t.peer = pg;
+                        final String paddr = o.optString("peer", "");
+                        if (!paddr.isEmpty()) {
+                            final TL_wallet.walletTransactionPeerAddress pa = new TL_wallet.walletTransactionPeerAddress();
+                            pa.address = paddr;
+                            t.peer = pa;
+                            final String cm = o.optString("comment", "");
+                            if (!cm.isEmpty()) t.comment = cm;
+                        } else {
+                            final TL_wallet.walletTransactionPeerTelegramGift pg = new TL_wallet.walletTransactionPeerTelegramGift();
+                            pg.own_profile = true;
+                            t.peer = pg;
+                        }
                         final long uid = o.optLong("uid", 0);
                         if (uid != 0) {
                             for (MyGift m : myGifts) {
@@ -2095,6 +2219,10 @@ public class ButterGramOffline {
                 f.send_paid_messages_stars = u.send_paid_messages_stars;
                 f.flags2 |= (1 << 14);
             }
+            if (uid == selfId()) {
+                f.wallet_card = walletCard(account);
+                f.flags2 |= (1 << 19);
+            }
             final TLRPC.Document pm57 = firstMusic(uid);
             if (pm57 != null) {
                 f.saved_music = pm57;
@@ -2360,6 +2488,9 @@ public class ButterGramOffline {
                 tx(account, -price, payTon, "Покупка подарка " + rf.d.title, "", rf.owner);
                 final SharedPreferences sp = prefsOf(rf.owner);
                 sp.edit().putLong(pk, sp.getLong(pk, payTon ? 5000000000L : 100000L) + price).commit();
+                txTo(sp, price, payTon, "Продажа подарка " + rf.d.title, buyer);
+                final int sellerAcc = slotOf(rf.owner);
+                if (sellerAcc >= 0) walletRefresh(sellerAcc);
                 log("resale bought " + rf.m.uid + " by " + buyer + " (payer " + payer + ") from " + rf.owner + " for " + price + (payTon ? " nanoTON" : " stars"));
                 final TLRPC.TL_payments_paymentResult rpr = new TLRPC.TL_payments_paymentResult();
                 rpr.updates = new TLRPC.TL_updates();
@@ -4643,6 +4774,11 @@ public class ButterGramOffline {
         g.slug = d.title.replace(" ", "") + "-" + m.num;
         g.owner_id = peer(selfId());
         g.flags |= 1;
+        if (m.wallet) {
+            g.owner_address = walletAddr();
+            g.gift_address = nftAddr(m.uid);
+            g.flags |= 4 | 8;
+        }
         if (m.resellTon > 0) {
             final TL_stars.TL_starsTonAmount ta = new TL_stars.TL_starsTonAmount();
             ta.amount = m.resellTon;
@@ -6874,6 +7010,28 @@ public class ButterGramOffline {
         });
     }
 
+    private static void txTo(SharedPreferences sp, long amount, boolean ton, String title, long peerId) {
+        try {
+            final JSONArray arr = new JSONArray(sp.getString("txs", "[]"));
+            final JSONObject o = new JSONObject();
+            o.put("id", Long.toHexString(random.nextLong() & 0xffffffffffffL));
+            o.put("date", now());
+            o.put("amount", amount);
+            o.put("ton", ton);
+            o.put("title", title == null ? "" : title);
+            o.put("desc", "");
+            o.put("peer", peerId);
+            final JSONArray out = new JSONArray();
+            out.put(o);
+            for (int i = 0; i < arr.length() && out.length() < 200; i++) {
+                out.put(arr.get(i));
+            }
+            sp.edit().putString("txs", out.toString()).apply();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
     private static void tx(int account, long amount, boolean ton, String title, String desc, long peerId) {
         try {
             final JSONArray arr = new JSONArray(prefs().getString("txs", "[]"));
@@ -7114,7 +7272,8 @@ public class ButterGramOffline {
                     + "/delgift Название — убрать из магазина\n"
                     + "/mint Название — выдать себе уникальный подарок (закрепится в профиле)\n"
                     + "/clear — убрать все свои подарки\n"
-                    + "/stars N — баланс звёзд\n\n"
+                    + "/stars N — баланс звёзд\n"
+                    + "/wallet N — баланс кошелька Money в GRAM (например /wallet 12.5)\n\n"
                     + "ВЕРИФИКАЦИЯ\n"
                     + "/verify — синяя галочка вкл/выкл\n"
                     + "/newbadge Название | описание | эмодзи — своя верификация вроде Major или Hold. Потом пришлите .tgs/png иконкой или /skip\n"
@@ -7240,6 +7399,19 @@ public class ButterGramOffline {
                 prefs().edit().putString("about", arg).apply();
                 botSay(account, "Описание обновлено");
                 break;
+            case "/wallet": {
+                try {
+                    final java.math.BigDecimal v = new java.math.BigDecimal(arg.trim().replace(',', '.'));
+                    final long nano = v.multiply(new java.math.BigDecimal(1000000000L)).longValue();
+                    prefs().edit().putLong("wbal", Math.max(0, nano)).apply();
+                    wtxAdd(prefs(), true, Math.max(0, nano), 0, "EQ" + walletB64("bg-studio", 46), "Gift Studio");
+                    walletPush(account);
+                    botSay(account, "Баланс кошелька: " + v.toPlainString() + " GRAM (откройте Money заново, чтобы он обновился)");
+                } catch (Exception e) {
+                    botSay(account, "Использование: /wallet 12.5");
+                }
+                break;
+            }
             case "/stars": {
                 try {
                     setStars(account, Long.parseLong(arg.replaceAll("[^0-9]", "")));
