@@ -1460,6 +1460,15 @@ public class GramWallet implements GramWalletStreaming.IGramWalletStreamingSubsc
     }
 
     public Runnable emulateSend(String address, long amount, String comment, byte[] comment_recipient_public_key, Utilities.Callback2<TL_wallet.walletTransaction, String> whenDone) {
+        if (org.telegram.messenger.ButterGramOffline.ENABLED) {
+            final TL_wallet.walletTransaction t = new TL_wallet.walletTransaction();
+            t.amount = amount;
+            t.fee = 5_000_000L;
+            t.comment = comment;
+            t.preview = true;
+            AndroidUtilities.runOnUIThread(() -> whenDone.run(t, null), 150);
+            return () -> {};
+        }
         class EmulationRequest implements Runnable {
             private volatile boolean cancelled;
             private Runnable cancelEmulation;

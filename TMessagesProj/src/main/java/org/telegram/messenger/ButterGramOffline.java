@@ -1383,12 +1383,17 @@ public class ButterGramOffline {
     }
 
     private static TL_wallet.card walletCard(int account) {
+        return walletCardOf(account, selfId());
+    }
+
+    private static TL_wallet.card walletCardOf(int account, long pid) {
         final TL_wallet.card c = new TL_wallet.card();
-        c.address = walletAddr();
-        c.balance = walletBalance();
+        c.address = walletAddrOf(pid);
+        final SharedPreferences cp = prefsOf(pid);
+        c.balance = cp.getLong("wbal", 0L);
         try {
-            final JSONArray arr = new JSONArray(prefs().getString("wcard", "[]"));
-            final String bg = prefs().getString("wcard_bg", "");
+            final JSONArray arr = new JSONArray(cp.getString("wcard", "[]"));
+            final String bg = cp.getString("wcard_bg", "");
             for (int i = 0; i < arr.length(); i++) {
                 final JSONObject o = arr.getJSONObject(i);
                 final MyGift m = giftByNft(o.getString("a"));
@@ -1437,8 +1442,8 @@ public class ButterGramOffline {
             }
             if (amount <= 0) return "AMOUNT_INVALID";
             final long bal = walletBalance();
-            if (bal < amount) return "INSUFFICIENT_FUNDS";
-            prefs().edit().putLong("wbal", bal - amount).apply();
+            if (bal < amount + 5_000_000L) return "INSUFFICIENT_FUNDS";
+            prefs().edit().putLong("wbal", bal - amount - 5_000_000L).apply();
             wtxAdd(prefs(), false, amount, 0, address, comment);
             if (to != 0 && to != selfId()) {
                 final SharedPreferences sp = prefsOf(to);
@@ -1514,10 +1519,55 @@ public class ButterGramOffline {
             return new TL_wallet.existingBalance();
         }
         if (req instanceof TL_wallet.getCurrencyRates) {
-            return new TL_wallet.currencyRates();
+            final TL_wallet.currencyRates cr = new TL_wallet.currencyRates();
+            final Object[][] tbl = {
+                {"USD", 1.0, "$", true, 2}, {"EUR", 0.92, "€", true, 2}, {"RUB", 80.0, "₽", false, 2},
+                {"GBP", 0.79, "£", true, 2}, {"UAH", 41.5, "₴", false, 2}, {"KZT", 520.0, "₸", false, 2},
+                {"TRY", 34.0, "₺", true, 2}, {"CNY", 7.2, "¥", true, 2}, {"JPY", 150.0, "¥", true, 0},
+                {"INR", 84.0, "₹", true, 2}, {"BRL", 5.5, "R$", true, 2}
+            };
+            for (Object[] r : tbl) {
+                final TL_wallet.currencyRate x = new TL_wallet.currencyRate();
+                x.currency = (String) r[0];
+                x.rate = (Double) r[1];
+                x.symbol = (String) r[2];
+                x.symbolLeft = (Boolean) r[3];
+                x.exp = (Integer) r[4];
+                x.thousandsSeparator = ",";
+                x.decimalSeparator = ".";
+                cr.rates.add(x);
+            }
+            return cr;
         }
         if (req instanceof TL_wallet.getUserAddresses) {
-            return new TL_wallet.userAddresses();
+            final TL_wallet.getUserAddresses q = (TL_wallet.getUserAddresses) req;
+            final TL_wallet.userAddresses r = new TL_wallet.userAddresses();
+            final java.util.LinkedHashSet<Long> ids = new java.util.LinkedHashSet<>();
+            for (TLRPC.InputUser iu : q.id) {
+                if (iu instanceof TLRPC.TL_inputUserSelf) ids.add(selfId());
+                else if (iu instanceof TLRPC.TL_inputUser) ids.add(iu.user_id);
+            }
+            if (q.addresses != null) {
+                for (String ad : q.addresses) {
+                    final long p = profileByWalletAddr(ad);
+                    if (p != 0) ids.add(p);
+                }
+            }
+            for (long p : ids) {
+                if (!isProfile(p)) continue;
+                final TL_wallet.walletUserAddress wa = new TL_wallet.walletUserAddress();
+                wa.user_id = p;
+                wa.address = walletAddrOf(p);
+                try {
+                    wa.public_key = java.security.MessageDigest.getInstance("SHA-256").digest(("bg-pk-" + p).getBytes("UTF-8"));
+                } catch (Exception e) {
+                    wa.public_key = new byte[32];
+                }
+                r.addresses.add(wa);
+                final TLRPC.User uu = userOf(p);
+                if (uu != null) r.users.add(uu);
+            }
+            return r;
         }
         if (req instanceof TL_wallet.getNfts) {
             final TL_wallet.nftItems r = new TL_wallet.nftItems();
@@ -1952,6 +2002,7 @@ public class ButterGramOffline {
             final String pend = world().getString("pend_" + account, "");
             final long pid = pend.isEmpty() ? activeProfile() : profileFor(pend);
             world().edit().putLong("slot_" + account, pid).apply();
+            log("login slot " + account + " -> profile " + pid + " (pend=" + pend + ")");
             enter(account);
             final TLRPC.TL_auth_authorization a = new TLRPC.TL_auth_authorization();
             a.user = self(account);
@@ -2241,8 +2292,8 @@ public class ButterGramOffline {
                 f.send_paid_messages_stars = u.send_paid_messages_stars;
                 f.flags2 |= (1 << 14);
             }
-            if (uid == selfId()) {
-                f.wallet_card = walletCard(account);
+            if (uid == selfId() || isProfile(uid)) {
+                f.wallet_card = walletCardOf(account, uid);
                 f.flags2 |= (1 << 19);
             }
             final TLRPC.Document pm57 = firstMusic(uid);
