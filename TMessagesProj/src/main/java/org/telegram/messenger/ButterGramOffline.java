@@ -1457,6 +1457,28 @@ public class ButterGramOffline {
     }
 
     private static TLObject answerWallet(int account, TLObject req) {
+        if (req instanceof TLRPC.TL_messages_getSearchResultsPositions) {
+            final TLRPC.TL_messages_searchResultsPositions r = new TLRPC.TL_messages_searchResultsPositions();
+            r.count = 0;
+            return r;
+        }
+        if (req instanceof TLRPC.TL_messages_getEmojiKeywordsDifference) {
+            final TLRPC.TL_messages_getEmojiKeywordsDifference q = (TLRPC.TL_messages_getEmojiKeywordsDifference) req;
+            final TLRPC.TL_emojiKeywordsDifference r = new TLRPC.TL_emojiKeywordsDifference();
+            r.lang_code = q.lang_code;
+            r.from_version = q.from_version;
+            r.version = q.from_version;
+            return r;
+        }
+        if (req instanceof TLRPC.TL_messages_getQuickReplies) {
+            return new TLRPC.TL_messages_quickReplies();
+        }
+        if (req instanceof org.telegram.tgnet.tl.TL_stories.TL_getAlbums) {
+            final org.telegram.tgnet.tl.TL_stories.TL_albums r = new org.telegram.tgnet.tl.TL_stories.TL_albums();
+            r.albums = new ArrayList<>();
+            r.hash = 0;
+            return r;
+        }
         if (req instanceof TL_wallet.setCardStickers) {
             final TL_wallet.setCardStickers q = (TL_wallet.setCardStickers) req;
             try {
