@@ -7517,7 +7517,52 @@ public class StarGiftSheet extends BottomSheetWithRecyclerListView implements No
         return userConfig.tmpPassword;
     }
 
+    /** Offline build: the wallet password is a local one (asked here, stored in the offline settings). */
+    private void askOfflineWalletPassword(Utilities.Callback<Boolean> done) {
+        final boolean has = org.telegram.messenger.ButterGramOffline.walletPasswordSet();
+        final android.widget.EditText edit = new android.widget.EditText(getContext());
+        edit.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        edit.setSingleLine();
+        edit.setHint(has ? "Пароль кошелька" : "Придумайте пароль");
+        edit.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, resourcesProvider));
+        edit.setHintTextColor(Theme.getColor(Theme.key_dialogTextGray2, resourcesProvider));
+        final FrameLayout box = new FrameLayout(getContext());
+        box.addView(edit, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 24, 8, 24, 8));
+        new AlertDialog.Builder(getContext(), resourcesProvider)
+            .setTitle(has ? "Введите пароль" : "Создайте пароль кошелька")
+            .setMessage(has ? "Пароль нужен для переноса подарка в кошелёк." : "Он будет запрашиваться при каждом переносе в кошелёк.")
+            .setView(box)
+            .setPositiveButton(getString(R.string.OK), (di, w) -> {
+                final String p = edit.getText().toString();
+                if (p.isEmpty()) {
+                    done.run(false);
+                } else if (!has) {
+                    org.telegram.messenger.ButterGramOffline.walletPasswordStore(p);
+                    done.run(true);
+                } else if (org.telegram.messenger.ButterGramOffline.walletPasswordCheck(p)) {
+                    done.run(true);
+                } else {
+                    BulletinFactory.showError("PASSWORD_HASH_INVALID");
+                    done.run(false);
+                }
+            })
+            .setNegativeButton(getString(R.string.Cancel), (di, w) -> done.run(false))
+            .show();
+    }
+
     private void startTONTransfer(boolean toWallet, DialogInterface dialog, Browser.Progress progress, Runnable dismiss) {
+        if (org.telegram.messenger.ButterGramOffline.ENABLED && toWallet) {
+            askOfflineWalletPassword(ok -> {
+                if (!ok) return;
+                progress.init();
+                initTONTransfer(new byte[]{1}, null, true, tmpInvalid -> {
+                    progress.end();
+                    dialog.dismiss();
+                    dismiss.run();
+                });
+            });
+            return;
+        }
         progress.init();
         final TL_account.tmpPassword tmpPassword = getValidTmpPassword();
         if (tmpPassword == null) {

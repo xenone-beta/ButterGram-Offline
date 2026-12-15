@@ -221,7 +221,7 @@ public class GramWallet implements GramWalletStreaming.IGramWalletStreamingSubsc
     }
 
     public boolean isReady() {
-        return state instanceof TL_wallet.TL_walletState && engine != null && storage != null;
+        return state instanceof TL_wallet.TL_walletState && (engine != null || org.telegram.messenger.ButterGramOffline.ENABLED) && storage != null;
     }
 
     private ArrayList<WeakReference<Runnable>> whenReadyCallbacks = new ArrayList<>();
@@ -236,7 +236,7 @@ public class GramWallet implements GramWalletStreaming.IGramWalletStreamingSubsc
     }
 
     public void whenReadyGasless(Runnable callback) {
-        if (isReady() && gasless != null) {
+        if (isReady() && (gasless != null || org.telegram.messenger.ButterGramOffline.ENABLED)) {
             callback.run();
             return;
         }
@@ -997,7 +997,7 @@ public class GramWallet implements GramWalletStreaming.IGramWalletStreamingSubsc
             engine = null;
             engineAddress = null;
         }
-        if (!TextUtils.isEmpty(address) && public_key != null && (engine == null || !TextUtils.equals(engineAddress, address))) {
+        if (!org.telegram.messenger.ButterGramOffline.ENABLED && !TextUtils.isEmpty(address) && public_key != null && (engine == null || !TextUtils.equals(engineAddress, address))) {
             if (engine != null) {
                 log("closing wallet-engine of " + engineAddress);
                 engine.close();
@@ -1011,7 +1011,7 @@ public class GramWallet implements GramWalletStreaming.IGramWalletStreamingSubsc
                 engineAddress = null;
             }
         }
-        if (state instanceof TL_wallet.TL_walletState && engine != null) {
+        if (state instanceof TL_wallet.TL_walletState && (engine != null || org.telegram.messenger.ButterGramOffline.ENABLED)) {
             for (WeakReference<Runnable> ref : whenReadyCallbacks) {
                 final Runnable runnable = ref.get();
                 if (runnable != null) {
@@ -1020,7 +1020,7 @@ public class GramWallet implements GramWalletStreaming.IGramWalletStreamingSubsc
             }
             whenReadyCallbacks.clear();
         }
-        if (state instanceof TL_wallet.TL_walletState && engine != null && gasless != null) {
+        if (state instanceof TL_wallet.TL_walletState && (engine != null || org.telegram.messenger.ButterGramOffline.ENABLED)) {
             for (WeakReference<Runnable> ref : whenReadyGaslessCallbacks) {
                 final Runnable runnable = ref.get();
                 if (runnable != null) {
@@ -1618,6 +1618,16 @@ public class GramWallet implements GramWalletStreaming.IGramWalletStreamingSubsc
 
     /** whenCompleted receives whether the queued transaction eventually succeeded. */
     public void depositNFT(TLRPC.User user, TL_wallet.nftItem collectible, TL_stars.starGiftDepositPayload deposit, Utilities.Callback<String> whenSent, Utilities.Callback<Boolean> whenCompleted) {
+        if (org.telegram.messenger.ButterGramOffline.ENABLED) {
+            final boolean ok = collectible != null && org.telegram.messenger.ButterGramOffline.walletMoveBack(currentAccount, collectible.address);
+            AndroidUtilities.runOnUIThread(() -> {
+                if (whenSent != null) whenSent.run(ok ? null : "NFT_NOT_FOUND");
+                if (whenCompleted != null) whenCompleted.run(ok);
+                getCollectibles().invalidate();
+                getTransactions().invalidate();
+            });
+            return;
+        }
         final GramWalletTonConnect.Transaction raw;
         final String address;
         try {

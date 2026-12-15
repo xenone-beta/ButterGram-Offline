@@ -14,6 +14,7 @@ import org.telegram.tgnet.RequestDelegateTimestamp;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.tgnet.tl.TL_account;
+import org.telegram.tgnet.tl.TL_wallet;
 import org.telegram.tgnet.tl.TL_stars;
 import org.telegram.tgnet.tl.TL_update;
 import org.telegram.ui.Stars.StarsController;
@@ -1225,6 +1226,237 @@ public class ButterGramOffline {
         return null;
     }
 
+    // ---------------------------------------------------------------- v54: Money wallet (local simulation)
+
+    private static String walletB64(String seed, int len) {
+        try {
+            final java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            final byte[] a = md.digest((seed + "a").getBytes("UTF-8"));
+            final byte[] b = md.digest((seed + "b").getBytes("UTF-8"));
+            final byte[] all = new byte[64];
+            System.arraycopy(a, 0, all, 0, 32);
+            System.arraycopy(b, 0, all, 32, 32);
+            final String s = android.util.Base64.encodeToString(all, android.util.Base64.URL_SAFE | android.util.Base64.NO_PADDING | android.util.Base64.NO_WRAP);
+            return s.substring(0, len);
+        } catch (Exception e) {
+            return "0000000000000000000000000000000000000000000000";
+        }
+    }
+
+    private static String walletAddr() {
+        return "UQ" + walletB64("bg-wallet-" + selfId(), 46);
+    }
+
+    private static String nftAddr(long uid) {
+        return "EQ" + walletB64("bg-nft-" + uid, 46);
+    }
+
+    private static TL_wallet.nftItem nftOf(int account, MyGift m) {
+        final Def d = defById(m.def);
+        if (d == null) return null;
+        final TL_wallet.nftItem n = new TL_wallet.nftItem();
+        n.address = nftAddr(m.uid);
+        n.owner_address = walletAddr();
+        n.index = String.valueOf(m.uid);
+        n.name = d.title + " #" + m.num;
+        n.collection_address = "EQ" + walletB64("bg-coll-" + d.id, 46);
+        final String slug = d.title.replace(" ", "") + "-" + m.num;
+        final TLRPC.TL_webDocument wd = new TLRPC.TL_webDocument();
+        wd.url = "https://nft.fragment.com/gift/" + slug + ".webp";
+        wd.mime_type = "image/webp";
+        n.image = wd;
+        n.content_url = wd;
+        n.gift = uniqueOf(account, d, m);
+        return n;
+    }
+
+    private static MyGift giftByNft(String address) {
+        if (address == null) return null;
+        for (MyGift m : myGifts) {
+            if (m.wallet && address.equals(nftAddr(m.uid))) return m;
+        }
+        return null;
+    }
+
+    private static void wtxAdd(boolean incoming, long amount, long uid) {
+        try {
+            final JSONArray arr = new JSONArray(prefs().getString("wtx", "[]"));
+            final JSONObject o = new JSONObject();
+            o.put("id", Long.toHexString(random.nextLong() & 0xffffffffffffL));
+            o.put("date", now());
+            o.put("in", incoming);
+            o.put("amount", amount);
+            o.put("uid", uid);
+            final JSONArray out = new JSONArray();
+            out.put(o);
+            for (int i = 0; i < arr.length() && out.length() < 200; i++) out.put(arr.get(i));
+            prefs().edit().putString("wtx", out.toString()).apply();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static long walletBalance() {
+        return prefs().getLong("wbal", 0L);
+    }
+
+    private static void walletPush(int account) {
+        AndroidUtilities.runOnUIThread(() -> {
+            try {
+                org.telegram.ui.Wallet.GramWallet.getInstance(account).updateState(walletState());
+            } catch (Throwable e) {
+                FileLog.e(e);
+            }
+        });
+    }
+
+    private static TL_wallet.TL_walletState walletState() {
+        final TL_wallet.TL_walletState s = new TL_wallet.TL_walletState();
+        s.backup_enabled = true;
+        s.can_export_phrase = false;
+        s.can_enable_backup = false;
+        s.address = walletAddr();
+        try {
+            s.public_key = java.security.MessageDigest.getInstance("SHA-256").digest(("bg-pk-" + selfId()).getBytes("UTF-8"));
+        } catch (Exception e) {
+            s.public_key = new byte[32];
+        }
+        s.balance = walletBalance();
+        return s;
+    }
+
+    /** Called by the client when the wallet password has to be set/checked. 0 = ok, 1 = wrong, 2 = not set yet. */
+    public static boolean walletPasswordSet() {
+        return !world().getString("wallet_pass", "").isEmpty();
+    }
+
+    private static String passHash(String p) {
+        try {
+            final byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(("bg-pass-" + p).getBytes("UTF-8"));
+            final StringBuilder sb = new StringBuilder();
+            for (byte b : h) sb.append(String.format("%02x", b & 0xff));
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    public static boolean walletPasswordCheck(String p) {
+        final String cur = world().getString("wallet_pass", "");
+        return !cur.isEmpty() && cur.equals(passHash(p == null ? "" : p));
+    }
+
+    public static void walletPasswordStore(String p) {
+        world().edit().putString("wallet_pass", passHash(p == null ? "" : p)).apply();
+    }
+
+    /** Move a wallet collectible back to the Telegram profile (used by GramWallet.depositNFT in offline mode). */
+    public static boolean walletMoveBack(int account, String nftAddress) {
+        final MyGift m = giftByNft(nftAddress);
+        if (m == null) return false;
+        m.wallet = false;
+        m.wkeep = false;
+        saveMyGifts();
+        wtxAdd(false, 0, m.uid);
+        refreshGifts(account);
+        walletPush(account);
+        log("wallet: gift " + m.uid + " moved back to profile");
+        return true;
+    }
+
+    private static TLObject answerWallet(int account, TLObject req) {
+        if (req instanceof TL_wallet.getState) {
+            return walletState();
+        }
+        if (req instanceof TL_wallet.getGaslessInfo) {
+            final TLRPC.TL_updates u = new TLRPC.TL_updates();
+            u.date = now();
+            return u;
+        }
+        if (req instanceof TL_wallet.getExistingWaltBalance) {
+            return new TL_wallet.existingBalance();
+        }
+        if (req instanceof TL_wallet.getCurrencyRates) {
+            return new TL_wallet.currencyRates();
+        }
+        if (req instanceof TL_wallet.getUserAddresses) {
+            return new TL_wallet.userAddresses();
+        }
+        if (req instanceof TL_wallet.getNfts) {
+            final TL_wallet.nftItems r = new TL_wallet.nftItems();
+            for (MyGift m : myGifts) {
+                if (!m.wallet || m.chat != 0) continue;
+                final TL_wallet.nftItem n = nftOf(account, m);
+                if (n != null) r.items.add(n);
+            }
+            return r;
+        }
+        if (req instanceof TL_wallet.getTransactions || req instanceof TL_wallet.getTransactionsByIDs || req instanceof TL_wallet.getTransactionsByMsgHash) {
+            final TL_wallet.walletTransactions r = new TL_wallet.walletTransactions();
+            r.balance = walletBalance();
+            if (req instanceof TL_wallet.getTransactions) {
+                try {
+                    final JSONArray arr = new JSONArray(prefs().getString("wtx", "[]"));
+                    for (int i = 0; i < arr.length(); i++) {
+                        final JSONObject o = arr.getJSONObject(i);
+                        final TL_wallet.walletTransaction t = new TL_wallet.walletTransaction();
+                        t.id = o.getString("id");
+                        t.incoming = o.optBoolean("in", true);
+                        t.amount = o.optLong("amount", 0);
+                        t.fee = 0;
+                        t.date = o.getInt("date");
+                        t.tx_hash = o.getString("id") + o.getString("id");
+                        final TL_wallet.walletTransactionPeerTelegramGift pg = new TL_wallet.walletTransactionPeerTelegramGift();
+                        pg.own_profile = true;
+                        t.peer = pg;
+                        final long uid = o.optLong("uid", 0);
+                        if (uid != 0) {
+                            for (MyGift m : myGifts) {
+                                if (m.uid == uid) {
+                                    t.nft = nftOf(account, m);
+                                    break;
+                                }
+                            }
+                        }
+                        r.transactions.add(t);
+                    }
+                } catch (Exception e) {
+                    FileLog.e(e);
+                }
+            }
+            addUsers(r.users, account);
+            return r;
+        }
+        if (req instanceof TL_stars.withdrawStarGift) {
+            final TL_stars.withdrawStarGift q = (TL_stars.withdrawStarGift) req;
+            final MyGift m = giftByInput(q.stargift);
+            if (m == null || !m.unique) throw new IllegalStateException("ERR:STARGIFT_ID_INVALID");
+            m.wallet = true;
+            m.wkeep = q.keep_on_profile;
+            saveMyGifts();
+            wtxAdd(true, 0, m.uid);
+            refreshGifts(account);
+            walletPush(account);
+            log("wallet: gift " + m.uid + " moved to wallet keep=" + q.keep_on_profile);
+            return new TLRPC.TL_boolTrue();
+        }
+        if (req instanceof TL_stars.depositStarGift) {
+            final TL_stars.depositStarGift q = (TL_stars.depositStarGift) req;
+            MyGift found = null;
+            for (MyGift m : myGifts) {
+                if (m.wallet && q.slug != null && q.slug.equals(
+                        (defById(m.def) == null ? "" : defById(m.def).title.replace(" ", "")) + "-" + m.num)) found = m;
+            }
+            if (found == null) throw new IllegalStateException("ERR:STARGIFT_SLUG_INVALID");
+            final TL_stars.starGiftDepositPayload p = new TL_stars.starGiftDepositPayload();
+            p.nft_address = nftAddr(found.uid);
+            p.payload = new byte[]{1};
+            p.amount = 0;
+            return p;
+        }
+        return null;
+    }
+
     private static TLObject answerExtras57(int account, TLObject req) {
         if (req instanceof TLRPC.TL_upload_getFile) {
             final TLRPC.TL_upload_getFile q = (TLRPC.TL_upload_getFile) req;
@@ -1503,6 +1735,8 @@ public class ButterGramOffline {
         offersTick(account);
         final String name = req.getClass().getSimpleName();
 
+        final TLObject xw = answerWallet(account, req);
+        if (xw != null) return xw;
         final TLObject x57 = answerExtras57(account, req);
         if (x57 != null) {
             return x57;
@@ -2636,6 +2870,12 @@ public class ButterGramOffline {
             js.value = "enabled";
             c.value = js;
             jo.value.add(c);
+            final TLRPC.TL_jsonObjectValue wv = new TLRPC.TL_jsonObjectValue();
+            wv.key = "wallet_available";
+            final TLRPC.TL_jsonBool wb = new TLRPC.TL_jsonBool();
+            wb.value = true;
+            wv.value = wb;
+            jo.value.add(wv);
             r.config = jo;
             return r;
         }
@@ -2796,6 +3036,8 @@ public class ButterGramOffline {
         int aucNum;
         long paid;
         boolean crafted;
+        boolean wallet;
+        boolean wkeep;
         long craftAttr;
         long chat;
         long aM;
@@ -3095,6 +3337,8 @@ public class ButterGramOffline {
                 m.resellTon = o.optLong("resellTon", 0);
                 m.aucNum = o.optInt("aucNum", 0);
                 m.crafted = o.optBoolean("crafted", false);
+                m.wallet = o.optBoolean("wallet", false);
+                m.wkeep = o.optBoolean("wkeep", false);
                 m.craftAttr = o.optLong("craftAttr", 0);
                 m.paid = o.optLong("paid", 0);
                 m.chat = o.optLong("chat", 0);
@@ -3186,6 +3430,8 @@ public class ButterGramOffline {
                 o.put("resellTon", m.resellTon);
                 o.put("aucNum", m.aucNum);
                 o.put("crafted", m.crafted);
+                o.put("wallet", m.wallet);
+                o.put("wkeep", m.wkeep);
                 o.put("craftAttr", m.craftAttr);
                 o.put("paid", m.paid);
                 o.put("chat", m.chat);
@@ -3254,6 +3500,8 @@ public class ButterGramOffline {
                 o.put("resellTon", m.resellTon);
                 o.put("aucNum", m.aucNum);
                 o.put("crafted", m.crafted);
+                o.put("wallet", m.wallet);
+                o.put("wkeep", m.wkeep);
                 o.put("craftAttr", m.craftAttr);
                 o.put("paid", m.paid);
                 o.put("chat", m.chat);
@@ -4471,6 +4719,7 @@ public class ButterGramOffline {
         final java.util.HashMap<TL_stars.SavedStarGift, MyGift> pins = new java.util.HashMap<>();
         for (MyGift m : myGifts) {
             if (m.chat != scopeChat) continue;
+            if (m.wallet && !m.wkeep) continue;
             final Def d = defById(m.def);
             if (d == null) continue;
             final TL_stars.TL_savedStarGift s = new TL_stars.TL_savedStarGift();
