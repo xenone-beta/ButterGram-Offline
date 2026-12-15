@@ -1244,11 +1244,34 @@ public class ButterGramOffline {
     }
 
     private static String walletAddrOf(long pid) {
-        return "UQ" + walletB64("bg-wallet-" + pid, 46);
+        try {
+            final byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(("bg-wallet-" + pid).getBytes("UTF-8"));
+            final byte[] raw = new byte[36];
+            raw[0] = 0x51;
+            raw[1] = 0;
+            System.arraycopy(h, 0, raw, 2, 32);
+            int crc = 0;
+            for (int i = 0; i < 34; i++) {
+                crc ^= (raw[i] & 0xff) << 8;
+                for (int k = 0; k < 8; k++) {
+                    crc = (crc & 0x8000) != 0 ? ((crc << 1) ^ 0x1021) : (crc << 1);
+                    crc &= 0xffff;
+                }
+            }
+            raw[34] = (byte) (crc >> 8);
+            raw[35] = (byte) crc;
+            return android.util.Base64.encodeToString(raw, android.util.Base64.URL_SAFE | android.util.Base64.NO_PADDING | android.util.Base64.NO_WRAP);
+        } catch (Exception e) {
+            return "UQ" + walletB64("bg-wallet-" + pid, 46);
+        }
     }
 
     private static String walletAddr() {
         return walletAddrOf(selfId());
+    }
+
+    public static boolean isWalletAddress(String addr) {
+        return profileByWalletAddr(addr) != 0;
     }
 
     private static long profileByWalletAddr(String addr) {
@@ -3083,7 +3106,7 @@ public class ButterGramOffline {
             final TLRPC.TL_jsonObjectValue tu = new TLRPC.TL_jsonObjectValue();
             tu.key = "ton_usd_rate";
             final TLRPC.TL_jsonNumber tn = new TLRPC.TL_jsonNumber();
-            tn.value = 0.2;
+            tn.value = 0.9;
             tu.value = tn;
             jo.value.add(tu);
             r.config = jo;

@@ -383,6 +383,8 @@ public class WalletEngine2 implements AutoCloseable {
      * formats; this checks the address format, not whether an account exists on-chain.
      */
     public static boolean isValidAddress(@Nullable String address) {
+        if (address != null && org.telegram.messenger.ButterGramOffline.ENABLED
+            && org.telegram.messenger.ButterGramOffline.isWalletAddress(address)) return true;
         return address != null && !address.isEmpty() && nativeIsValidAddress(address);
     }
 
