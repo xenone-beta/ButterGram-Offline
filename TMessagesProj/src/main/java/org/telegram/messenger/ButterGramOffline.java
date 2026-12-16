@@ -495,7 +495,7 @@ public class ButterGramOffline {
                 FileLog.e(t);
             }
         }
-        if (r.mkind.equals("tonrx")) {
+        if (r.mkind.equals("tonx")) {
             long nano = 0;
             try {
                 nano = Long.parseLong(r.mx);
@@ -504,19 +504,17 @@ public class ButterGramOffline {
             final TLRPC.TL_messageService ms = new TLRPC.TL_messageService();
             ms.id = r.id;
             ms.date = r.date;
-            ms.out = false;
-            ms.unread = unread;
+            ms.out = r.out;
+            ms.unread = unread && !r.out;
             ms.peer_id = peerOf(r.peer);
             ms.dialog_id = r.peer;
-            ms.from_id = peer(r.peer);
-            ms.flags = 256;
-            final TLRPC.TL_messageActionGiftTon ac = new TLRPC.TL_messageActionGiftTon();
-            ac.flags = 1;
-            ac.currency = "USD";
-            ac.amount = nano * 90 / 1_000_000_000L;
-            ac.cryptoCurrency = "TON";
-            ac.cryptoAmount = nano;
-            ac.transaction_id = r.mname;
+            ms.from_id = peer(r.out ? selfId() : r.peer);
+            ms.flags = 256 | (r.out ? 2 : 0);
+            final TLRPC.TL_messageActionGramTransfer ac = new TLRPC.TL_messageActionGramTransfer();
+            ac.amount = nano;
+            ac.peer_address = r.mname;
+            ac.transaction_id = "bg" + r.id + "_" + r.date;
+            if (r.mmime != null && !r.mmime.isEmpty()) ac.comment = r.mmime;
             ms.action = ac;
             return ms;
         }
@@ -1652,11 +1650,13 @@ public class ButterGramOffline {
                 final int ra = slotOf(to);
                 if (ra >= 0) walletPush(ra);
                 final String fromAddr = walletAddr();
+                final long fromPid = selfId();
                 final Runnable mk = () -> {
-                    final Rec rr = add(SYS_ID, false, "");
-                    rr.mkind = "tonrx";
+                    final Rec rr = add(fromPid, false, "");
+                    rr.mkind = "tonx";
                     rr.mx = String.valueOf(amount);
                     rr.mname = fromAddr;
+                    rr.mmime = comment == null ? "" : comment;
                     save();
                     if (ra >= 0) deliver(ra, rr, true);
                 };
@@ -1669,7 +1669,15 @@ public class ButterGramOffline {
                     });
                 }
             }
-            sysSay(account, "Вы отправили " + formatGram(amount) + " GRAM" + (to != 0 ? "" : " на внешний адрес") + ".");
+            if (to != 0) {
+                final Rec so = add(to, true, "");
+                so.mkind = "tonx";
+                so.mx = String.valueOf(amount);
+                so.mname = address;
+                so.mmime = comment == null ? "" : comment;
+                save();
+                post(account, () -> deliver(account, so, false), 300);
+            }
             walletPush(account);
             log("wallet send " + amount + " nano to " + address + (to != 0 ? " (profile " + to + ")" : ""));
             return null;
