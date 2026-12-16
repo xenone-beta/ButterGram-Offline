@@ -7560,18 +7560,6 @@ public class StarGiftSheet extends BottomSheetWithRecyclerListView implements No
     }
 
     private void startTONTransfer(boolean toWallet, DialogInterface dialog, Browser.Progress progress, Runnable dismiss) {
-        if (org.telegram.messenger.ButterGramOffline.ENABLED && toWallet) {
-            askOfflineWalletPassword(ok -> {
-                if (!ok) return;
-                progress.init();
-                initTONTransfer(new byte[]{1}, null, true, tmpInvalid -> {
-                    progress.end();
-                    dialog.dismiss();
-                    dismiss.run();
-                });
-            });
-            return;
-        }
         progress.init();
         final TL_account.tmpPassword tmpPassword = getValidTmpPassword();
         if (tmpPassword == null) {

@@ -1525,6 +1525,16 @@ public class ButterGramOffline {
             }
             return new TL_account.passwordSettings();
         }
+        if (req instanceof TL_account.getTmpPassword) {
+            if (!pwVerify(pwPrefs(account), ((TL_account.getTmpPassword) req).password)) {
+                throw new IllegalStateException("ERR:PASSWORD_HASH_INVALID");
+            }
+            final TL_account.tmpPassword tp = new TL_account.tmpPassword();
+            tp.tmp_password = new byte[32];
+            random.nextBytes(tp.tmp_password);
+            tp.valid_until = now() + 600;
+            return tp;
+        }
         if (req instanceof TL_account.updatePasswordSettings) {
             final TL_account.updatePasswordSettings q = (TL_account.updatePasswordSettings) req;
             final SharedPreferences sp = prefs();
