@@ -1474,6 +1474,7 @@ public class ButterGramOffline {
             final java.math.BigInteger B = k.multiply(v).add(g.modPow(b, p)).mod(p);
             r.srp_B = SRPHelper.getBigIntegerBytes(B);
             r.srp_id = random.nextLong() & 0x7fffffffffffffffL;
+            if (srpSessions.size() > 64) srpSessions.clear();
             srpSessions.put(r.srp_id, new java.math.BigInteger[]{b, B});
             final String h = sp.getString("pw_hint", "");
             if (!h.isEmpty()) {
@@ -1489,7 +1490,7 @@ public class ButterGramOffline {
         if (!(in instanceof TLRPC.TL_inputCheckPasswordSRP)) return false;
         try {
             final TLRPC.TL_inputCheckPasswordSRP c = (TLRPC.TL_inputCheckPasswordSRP) in;
-            final java.math.BigInteger[] s = srpSessions.remove(c.srp_id);
+            final java.math.BigInteger[] s = srpSessions.get(c.srp_id);
             if (s == null) return false;
             final byte[] pb = srpPBytes();
             final java.math.BigInteger p = new java.math.BigInteger(1, pb);
