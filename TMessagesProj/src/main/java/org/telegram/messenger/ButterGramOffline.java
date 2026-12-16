@@ -1454,7 +1454,10 @@ public class ButterGramOffline {
         na.g = 3;
         na.p = srpPBytes();
         r.new_algo = na;
-        r.new_secure_algo = new TLRPC.TL_securePasswordKdfAlgoUnknown();
+        final TLRPC.TL_securePasswordKdfAlgoPBKDF2HMACSHA512iter100000 sa = new TLRPC.TL_securePasswordKdfAlgoPBKDF2HMACSHA512iter100000();
+        sa.salt = new byte[8];
+        random.nextBytes(sa.salt);
+        r.new_secure_algo = sa;
         r.secure_random = new byte[32];
         random.nextBytes(r.secure_random);
         if (pwHas(sp)) {
