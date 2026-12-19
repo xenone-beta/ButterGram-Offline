@@ -9399,6 +9399,22 @@ public class ButterGramOffline {
         return s;
     }
 
+    public static int unameBgGet(String name) {
+        return unameVals(name).optInt("bg", -1);
+    }
+
+    public static void unameBgSet(String name, int idx) {
+        synchronized (ButterGramOffline.class) {
+            final JSONObject v = unameVals(name);
+            try {
+                v.put("bg", idx);
+            } catch (Exception e) {
+                FileLog.e(e);
+            }
+            unameSaveVals(name, v);
+        }
+    }
+
     private static void fragSay(long pid, String text, String kb) {
         final int slot = slotOf(pid);
         final Runnable mk = () -> {

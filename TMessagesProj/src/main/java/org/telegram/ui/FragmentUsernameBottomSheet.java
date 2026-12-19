@@ -55,6 +55,10 @@ public class FragmentUsernameBottomSheet {
         TL_fragment.TL_collectibleInfo info,
         Theme.ResourcesProvider resourcesProvider
     ) {
+        if (org.telegram.messenger.ButterGramOffline.ENABLED && type == TYPE_USERNAME) {
+            CollectibleUsernameSheet.open(context, name, resourcesProvider);
+            return;
+        }
         BottomSheet sheet = new BottomSheet(context, false, resourcesProvider);
         sheet.fixNavigationBarKey(Theme.key_dialogBackground);
 
