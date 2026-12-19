@@ -57,6 +57,7 @@ public class ButterGramOffline {
         int mh;
         long mid;
         long from;
+        String mkb = "";
     }
 
     private static final java.util.concurrent.CopyOnWriteArrayList<Rec> records = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -254,6 +255,7 @@ public class ButterGramOffline {
                 r.mh = o.optInt("mh", 0);
                 r.mid = o.optLong("mid", 0);
                 r.from = o.optLong("from", 0);
+                r.mkb = o.optString("mkb", "");
                 records.add(r);
             }
         } catch (Exception e) {
@@ -291,6 +293,7 @@ public class ButterGramOffline {
                 o.put("mh", r.mh);
                 o.put("mid", r.mid);
                 o.put("from", r.from);
+                o.put("mkb", r.mkb);
                 arr.put(o);
             }
             prefs().edit().putString("records", arr.toString()).apply();
@@ -463,6 +466,7 @@ public class ButterGramOffline {
         to.add(bot());
         to.add(sysUser());
         to.add(fatherUser());
+        to.add(fragmentUser());
         for (Person p : persons) {
             to.add(personUser(p));
         }
@@ -604,6 +608,29 @@ public class ButterGramOffline {
                 m.media = wm;
                 m.flags |= 512;
             }
+        }
+        if (r.mkb != null && !r.mkb.isEmpty()) {
+            final TLRPC.TL_replyInlineMarkup mk = new TLRPC.TL_replyInlineMarkup();
+            for (String row : r.mkb.split(";")) {
+                final org.telegram.tgnet.tl.TL_keyboard.TL_keyboardInlineButtonRow br = new org.telegram.tgnet.tl.TL_keyboard.TL_keyboardInlineButtonRow();
+                for (String b : row.split("\\|")) {
+                    final int k = b.indexOf(',');
+                    if (k <= 0) continue;
+                    final org.telegram.tgnet.tl.TL_keyboard.TL_keyboardInlineButton kb = new org.telegram.tgnet.tl.TL_keyboard.TL_keyboardInlineButton();
+                    kb.text = b.substring(0, k);
+                    final org.telegram.tgnet.tl.TL_keyboard.TL_inlineButtonTypeCallback ty = new org.telegram.tgnet.tl.TL_keyboard.TL_inlineButtonTypeCallback();
+                    try {
+                        ty.data = b.substring(k + 1).getBytes("UTF-8");
+                    } catch (Exception e) {
+                        ty.data = new byte[0];
+                    }
+                    kb.type = ty;
+                    br.buttons.add(kb);
+                }
+                if (!br.buttons.isEmpty()) mk.rows.add(br);
+            }
+            m.reply_markup = mk;
+            m.flags |= 64;
         }
         return m;
     }
@@ -1754,6 +1781,22 @@ public class ButterGramOffline {
             final TLObject pwr = answerPassword(account, req);
             if (pwr != null) return pwr;
         }
+        if (req instanceof TLRPC.TL_messages_getBotCallbackAnswer) {
+            final TLRPC.TL_messages_getBotCallbackAnswer q = (TLRPC.TL_messages_getBotCallbackAnswer) req;
+            String data = "";
+            try {
+                data = q.data == null ? "" : new String(q.data, "UTF-8");
+            } catch (Exception ignore) {
+            }
+            final TLRPC.TL_messages_botCallbackAnswer ca = new TLRPC.TL_messages_botCallbackAnswer();
+            final String res = fragmentCallback(account, data);
+            if (res != null && !res.isEmpty()) {
+                ca.message = res;
+                ca.flags |= 1;
+            }
+            ca.cache_time = 0;
+            return ca;
+        }
         if (req instanceof TL_wallet.getGaslessInfo) {
             final TLRPC.TL_updates u = new TLRPC.TL_updates();
             u.date = now();
@@ -2173,6 +2216,7 @@ public class ButterGramOffline {
         load();
         aucTick();
         offersTick(account);
+        unameSweep();
         final String name = req.getClass().getSimpleName();
 
         final TLObject xw = answerWallet(account, req);
@@ -2304,12 +2348,13 @@ public class ButterGramOffline {
                 peers.add(BOT_ID);
                 peers.add(FATHER_ID);
                 peers.add(STICKERS_ID);
+                peers.add(FRAGMENT_ID);
                 for (Person pp : persons) {
                     peers.add(pp.id);
                 }
                 for (long pid : peers) {
                     final Rec last = lastOf(pid);
-                    if (last == null && pid != BOT_ID && pid != FATHER_ID) {
+                    if (last == null && pid != BOT_ID && pid != FATHER_ID && pid != FRAGMENT_ID) {
                         continue;
                     }
                     r.dialogs.add(dialog(pid));
@@ -2472,6 +2517,8 @@ public class ButterGramOffline {
                 fatherCommand(account, mine.text);
             } else if (to == STICKERS_ID) {
                 stickersCommand(account, mine.text);
+            } else if (to == FRAGMENT_ID) {
+                fragmentCommand(account, mine.text);
             } else if (personById(to) != null) {
                 personReply(account, personById(to), mine.text);
             } else if (isOtherProfile(to)) {
@@ -2516,6 +2563,8 @@ public class ButterGramOffline {
                 f.about = "Служебные уведомления Telegram";
             } else if (uid == FATHER_ID) {
                 f.about = "BotFather — бот, который помогает создавать и настраивать ботов.";
+            } else if (uid == FRAGMENT_ID) {
+                f.about = "Fragment — управление коллекционными username: продажа, покупка, офферы, передача.";
             } else if (uid == STICKERS_ID) {
                 f.about = "Создание наборов стикеров и эмодзи. Напишите /newpack или /newemojipack.";
             } else if (pp != null) {
@@ -2596,6 +2645,7 @@ public class ButterGramOffline {
             ids.add(BOT_ID);
             ids.add(FATHER_ID);
             ids.add(STICKERS_ID);
+            ids.add(FRAGMENT_ID);
             for (Person pp : persons) {
                 ids.add(pp.id);
             }
@@ -2647,6 +2697,7 @@ public class ButterGramOffline {
             ids.add(BOT_ID);
             ids.add(FATHER_ID);
             ids.add(STICKERS_ID);
+            ids.add(FRAGMENT_ID);
             for (Person pp : persons) {
                 ids.add(pp.id);
             }
@@ -8087,6 +8138,9 @@ public class ButterGramOffline {
         if (lastOf(FATHER_ID) == null) {
             say(account, FATHER_ID, "Я BotFather — бот, который создаёт ботов. Напишите /newbot, чтобы начать, или /help, чтобы увидеть все команды.", 900);
         }
+        if (lastOf(FRAGMENT_ID) == null) {
+            say(account, FRAGMENT_ID, "Я BFragment — здесь вы управляете коллекционными username: продаёте, покупаете, получаете офферы и передаёте. Напишите /help.", 1200);
+        }
         if (lastOf(BOT_ID) == null) {
             botSay(account, "Привет! Я Gift Studio. Нажмите «Studio» слева от поля ввода, чтобы открыть мини-приложение, или напишите /help.");
         }
@@ -9034,6 +9088,7 @@ public class ButterGramOffline {
         if (id == SYS_ID) return sysUser();
         if (id == FATHER_ID) return fatherUser();
         if (id == STICKERS_ID) return stickersUser();
+        if (id == FRAGMENT_ID) return fragmentUser();
         final Person p = personById(id);
         if (p != null) return personUser(p);
         if (isOtherProfile(id)) return localUser(id);
@@ -9197,6 +9252,560 @@ public class ButterGramOffline {
             final Rec r = add(peerId, false, text);
             deliver(account, r, true);
         }, delay);
+    }
+
+
+    // ---------------------------------------------------------------- BFragment: collectible usernames market
+
+    private static final long FRAGMENT_ID = 8100000002L;
+    private static final long NANO = 1_000_000_000L;
+
+    private static TLRPC.TL_user fragmentUser() {
+        final TLRPC.TL_user u = new TLRPC.TL_user();
+        u.id = FRAGMENT_ID;
+        u.access_hash = 1;
+        u.first_name = "BFragment";
+        u.username = "BFragment";
+        u.bot = true;
+        u.bot_nochats = true;
+        u.bot_info_version = 1;
+        u.verified = true;
+        u.contact = true;
+        u.status = new TLRPC.TL_userStatusRecently();
+        fixFlags(u);
+        return u;
+    }
+
+    private static String plabel(long pid) {
+        final SharedPreferences sp = prefsOf(pid);
+        final String n = sp.getString("name", "");
+        final String l = sp.getString("lastname", "");
+        final String r = (n + " " + l).trim();
+        return r.isEmpty() ? ("id" + pid) : r;
+    }
+
+    private static long profileByUsername(String un) {
+        final String u = un.replace("@", "").trim();
+        if (u.isEmpty()) return 0;
+        for (long pid : allProfiles()) {
+            if (prefsOf(pid).getString("username", "").equalsIgnoreCase(u)) return pid;
+        }
+        return 0;
+    }
+
+    private static boolean unameHas(long pid, String name) {
+        try {
+            final JSONArray a = new JSONArray(prefsOf(pid).getString("coll_users", "[]"));
+            for (int i = 0; i < a.length(); i++) {
+                if (a.getString(i).equalsIgnoreCase(name)) return true;
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+        return false;
+    }
+
+    public static long unameOwner(String name) {
+        for (long pid : allProfiles()) {
+            if (unameHas(pid, name)) return pid;
+        }
+        return 0;
+    }
+
+    private static JSONObject unameVals(String name) {
+        try {
+            final JSONObject o = new JSONObject(world().getString("coll_vals", "{}")).optJSONObject("u:" + name.toLowerCase());
+            if (o != null) return o;
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+        return new JSONObject();
+    }
+
+    private static void unameSaveVals(String name, JSONObject v) {
+        try {
+            final JSONObject all = new JSONObject(world().getString("coll_vals", "{}"));
+            all.put("u:" + name.toLowerCase(), v);
+            world().edit().putString("coll_vals", all.toString()).apply();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static void unameSetList(long pid, ArrayList<String> list) {
+        prefsOf(pid).edit().putString("coll_users", new JSONArray(list).toString()).apply();
+    }
+
+    private static void unameRefresh(long pid) {
+        final int slot = slotOf(pid);
+        if (slot >= 0) {
+            post(slot, () -> {
+                applySelf(slot);
+                walletPush(slot);
+            }, 150);
+        }
+    }
+
+    private static void unameMove(String name, long from, long to, double paidGram) {
+        final ArrayList<String> fl = new ArrayList<>();
+        try {
+            final JSONArray a = new JSONArray(prefsOf(from).getString("coll_users", "[]"));
+            for (int i = 0; i < a.length(); i++) {
+                if (!a.getString(i).equalsIgnoreCase(name)) fl.add(a.getString(i));
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+        unameSetList(from, fl);
+        if (prefsOf(from).getString("username", "").equalsIgnoreCase(name)) {
+            prefsOf(from).edit().putString("username", "").apply();
+        }
+        final ArrayList<String> tl = new ArrayList<>();
+        try {
+            final JSONArray a = new JSONArray(prefsOf(to).getString("coll_users", "[]"));
+            for (int i = 0; i < a.length(); i++) tl.add(a.getString(i));
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+        tl.add(name);
+        unameSetList(to, tl);
+        final JSONObject v = unameVals(name);
+        try {
+            v.put("date", now());
+            v.put("ton", paidGram);
+            v.remove("sale");
+            v.put("owner_since", now());
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+        unameSaveVals(name, v);
+        unameRefresh(from);
+        unameRefresh(to);
+    }
+
+    private static long wbalOf(long pid) {
+        return prefsOf(pid).getLong("wbal", 0L);
+    }
+
+    private static void wbalAdd(long pid, long nano, String comment) {
+        final SharedPreferences sp = prefsOf(pid);
+        sp.edit().putLong("wbal", Math.max(0, sp.getLong("wbal", 0L) + nano)).apply();
+        wtxAdd(sp, nano > 0, Math.abs(nano), 0, "", comment);
+    }
+
+    private static String fmtGram(double g) {
+        String s = String.format(java.util.Locale.US, "%.2f", g);
+        s = s.replaceAll("0+$", "").replaceAll("\\.$", "");
+        return s;
+    }
+
+    private static void fragSay(long pid, String text, String kb) {
+        final int slot = slotOf(pid);
+        final Runnable mk = () -> {
+            final Rec r = add(FRAGMENT_ID, false, text);
+            r.mkb = kb == null ? "" : kb;
+            save();
+            if (slot >= 0) deliver(slot, r, true);
+        };
+        if (slot >= 0) {
+            post(slot, mk, 300);
+        } else {
+            asProfile(pid, () -> {
+                mk.run();
+                return 0;
+            });
+        }
+    }
+
+    private static JSONArray uoffers() {
+        try {
+            return new JSONArray(world().getString("uoffers", "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    private static void uoffersSave(JSONArray a) {
+        world().edit().putString("uoffers", a.toString()).apply();
+    }
+
+    private static long unameLastSweep;
+
+    private static void unameSweep() {
+        final long t = System.currentTimeMillis();
+        if (t - unameLastSweep < 5000) return;
+        unameLastSweep = t;
+        try {
+            final JSONArray a = uoffers();
+            boolean ch = false;
+            for (int i = 0; i < a.length(); i++) {
+                final JSONObject o = a.getJSONObject(i);
+                if (o.optString("state").equals("open") && o.optInt("exp") < now()) {
+                    o.put("state", "expired");
+                    ch = true;
+                    final long from = o.getLong("from");
+                    wbalAdd(from, o.getLong("nano"), "Оффер на @" + o.getString("name") + " истёк");
+                    fragSay(from, "Оффер #" + o.getInt("id") + " на @" + o.getString("name") + " истёк. " + fmtGram(o.getLong("nano") / (double) NANO) + " GRAM возвращены.", null);
+                    final long to = o.getLong("to");
+                    fragSay(to, "Оффер #" + o.getInt("id") + " на ваш @" + o.getString("name") + " истёк.", null);
+                }
+            }
+            if (ch) uoffersSave(a);
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static JSONObject uofferById(JSONArray a, int id) throws Exception {
+        for (int i = 0; i < a.length(); i++) {
+            if (a.getJSONObject(i).getInt("id") == id) return a.getJSONObject(i);
+        }
+        return null;
+    }
+
+    /** Price in GRAM the current owner listed the username for, or -1. */
+    public static double unameSale(String name) {
+        return unameVals(name).optDouble("sale", -1);
+    }
+
+    public static double unameValue(String name) {
+        return unameVals(name).optDouble("ton", 0);
+    }
+
+    public static int unameDate(String name) {
+        return unameVals(name).optInt("date", 0);
+    }
+
+    /** Returns null on success or an error text. */
+    private static String unameDo(long me, String op, String name, String arg1, String arg2) {
+        try {
+            name = name.replace("@", "").trim();
+            final long owner = unameOwner(name);
+            switch (op) {
+                case "sell": {
+                    if (owner != me) return "Этот username вам не принадлежит.";
+                    final double g = Double.parseDouble(arg1.replace(',', '.'));
+                    if (g <= 0) return "Укажите цену больше нуля.";
+                    final JSONObject v = unameVals(name);
+                    v.put("sale", g);
+                    unameSaveVals(name, v);
+                    return null;
+                }
+                case "unsell": {
+                    if (owner != me) return "Этот username вам не принадлежит.";
+                    final JSONObject v = unameVals(name);
+                    v.remove("sale");
+                    unameSaveVals(name, v);
+                    return null;
+                }
+                case "buy": {
+                    if (owner == 0) return "У этого username нет владельца в ButterGram.";
+                    if (owner == me) return "Это ваш username.";
+                    final double g = unameSale(name);
+                    if (g <= 0) return "Username не продаётся. Сделайте оффер: /offer " + name + " 100";
+                    final long nano = Math.round(g * NANO);
+                    if (wbalOf(me) < nano) return "Недостаточно GRAM на кошельке Money.";
+                    wbalAdd(me, -nano, "Покупка @" + name);
+                    wbalAdd(owner, nano * 98 / 100, "Продажа @" + name);
+                    unameMove(name, owner, me, g);
+                    fragSay(owner, "Ваш @" + name + " куплен пользователем " + plabel(me) + " за " + fmtGram(g) + " GRAM. Вы получили " + fmtGram(g * 0.98) + " GRAM.", null);
+                    return null;
+                }
+                case "transfer": {
+                    if (owner != me) return "Этот username вам не принадлежит.";
+                    long to = 0;
+                    try {
+                        to = Long.parseLong(arg1);
+                    } catch (Exception ignore) {
+                        to = profileByUsername(arg1);
+                    }
+                    if (to == 0 || !isProfile(to) || to == me) return "Получатель не найден.";
+                    unameMove(name, me, to, unameValue(name));
+                    fragSay(to, plabel(me) + " передал вам username @" + name + ".", null);
+                    return null;
+                }
+                case "assign": {
+                    if (owner != me) return "Этот username вам не принадлежит.";
+                    prefsOf(me).edit().putString("username", name).apply();
+                    unameRefresh(me);
+                    return null;
+                }
+                case "offer": {
+                    if (owner == 0) return "У этого username нет владельца в ButterGram.";
+                    if (owner == me) return "Это ваш username.";
+                    final double g = Double.parseDouble(arg1.replace(',', '.'));
+                    int hours = 48;
+                    try {
+                        hours = Integer.parseInt(arg2);
+                    } catch (Exception ignore) {
+                    }
+                    if (g <= 0) return "Укажите сумму больше нуля.";
+                    final long nano = Math.round(g * NANO);
+                    if (wbalOf(me) < nano) return "Недостаточно GRAM на кошельке Money.";
+                    wbalAdd(me, -nano, "Оффер на @" + name);
+                    final JSONArray a = uoffers();
+                    final JSONObject o = new JSONObject();
+                    final int id = world().getInt("uoffer_seq", 100) + 1;
+                    world().edit().putInt("uoffer_seq", id).apply();
+                    o.put("id", id);
+                    o.put("name", name);
+                    o.put("from", me);
+                    o.put("to", owner);
+                    o.put("nano", nano);
+                    o.put("exp", now() + hours * 3600);
+                    o.put("state", "open");
+                    a.put(o);
+                    uoffersSave(a);
+                    fragSay(owner, plabel(me) + " предлагает " + fmtGram(g) + " GRAM за ваш username @" + name + ".\nВы получите " + fmtGram(g * 0.98) + " GRAM после комиссии. Оффер действует " + hours + " ч.",
+                            "Reject,or:" + id + "|Accept,oa:" + id);
+                    fragSay(me, "Вы предложили " + fmtGram(g) + " GRAM за @" + name + " (оффер #" + id + "). Если владелец не ответит за " + hours + " ч, GRAM вернутся автоматически.", "Cancel,oc:" + id);
+                    return null;
+                }
+                case "accept":
+                case "reject":
+                case "cancel": {
+                    final int id = Integer.parseInt(arg1);
+                    final JSONArray a = uoffers();
+                    final JSONObject o = uofferById(a, id);
+                    if (o == null || !o.optString("state").equals("open")) return "Оффер уже закрыт.";
+                    final long from = o.getLong("from");
+                    final long to = o.getLong("to");
+                    final String nm = o.getString("name");
+                    final long nano = o.getLong("nano");
+                    if (op.equals("cancel")) {
+                        if (from != me) return "Это не ваш оффер.";
+                        o.put("state", "cancelled");
+                        uoffersSave(a);
+                        wbalAdd(from, nano, "Оффер на @" + nm + " отменён");
+                        fragSay(to, plabel(from) + " отозвал оффер на @" + nm + ".", null);
+                        return null;
+                    }
+                    if (to != me) return "Это не ваш оффер.";
+                    if (op.equals("reject")) {
+                        o.put("state", "rejected");
+                        uoffersSave(a);
+                        wbalAdd(from, nano, "Оффер на @" + nm + " отклонён");
+                        fragSay(from, "Владелец отклонил оффер на @" + nm + ". " + fmtGram(nano / (double) NANO) + " GRAM возвращены.", null);
+                        return null;
+                    }
+                    if (!unameHas(me, nm)) return "Вы больше не владеете @" + nm + ".";
+                    o.put("state", "accepted");
+                    wbalAdd(me, nano * 98 / 100, "Продажа @" + nm);
+                    unameMove(nm, me, from, nano / (double) NANO);
+                    for (int i = 0; i < a.length(); i++) {
+                        final JSONObject x = a.getJSONObject(i);
+                        if (x != o && x.optString("state").equals("open") && x.getString("name").equalsIgnoreCase(nm)) {
+                            x.put("state", "cancelled");
+                            wbalAdd(x.getLong("from"), x.getLong("nano"), "Оффер на @" + nm + " закрыт");
+                            fragSay(x.getLong("from"), "Оффер на @" + nm + " закрыт: username продан другому. GRAM возвращены.", null);
+                        }
+                    }
+                    uoffersSave(a);
+                    fragSay(from, "Ваш оффер принят! @" + nm + " теперь ваш (" + fmtGram(nano / (double) NANO) + " GRAM).", null);
+                    return null;
+                }
+                default:
+                    return "Неизвестное действие.";
+            }
+        } catch (NumberFormatException e) {
+            return "Неверное число.";
+        } catch (Exception e) {
+            FileLog.e(e);
+            return "Ошибка: " + e;
+        }
+    }
+
+    /** Entry point for the username sheets in the UI. Returns null on success or an error text. */
+    public static String unameAction(int account, String op, String name, String arg1, String arg2) {
+        synchronized (ButterGramOffline.class) {
+            enter(account);
+            final String r = unameDo(selfId(), op, name, arg1 == null ? "" : arg1, arg2 == null ? "" : arg2);
+            if (r == null) {
+                walletPush(account);
+                applySelf(account);
+            }
+            return r;
+        }
+    }
+
+    /** Info for the username sheet: owner profile id (0 unknown), label, address, value, date, sale. */
+    public static String[] unameInfo(int account, String name) {
+        synchronized (ButterGramOffline.class) {
+            enter(account);
+            final long owner = unameOwner(name);
+            return new String[]{
+                String.valueOf(owner),
+                owner == 0 ? "telegram-owner.ton" : plabel(owner),
+                owner == 0 ? "" : walletAddrOf(owner),
+                String.valueOf(unameValue(name)),
+                String.valueOf(unameDate(name) == 0 ? now() - 86400L * 30 : unameDate(name)),
+                String.valueOf(unameSale(name)),
+                String.valueOf(selfId()),
+                String.valueOf(wbalOf(selfId()))
+            };
+        }
+    }
+
+    public static ArrayList<String[]> unameProfiles(int account) {
+        synchronized (ButterGramOffline.class) {
+            enter(account);
+            final ArrayList<String[]> out = new ArrayList<>();
+            for (long pid : allProfiles()) {
+                if (pid == selfId()) continue;
+                out.add(new String[]{String.valueOf(pid), plabel(pid)});
+            }
+            return out;
+        }
+    }
+
+    private static String fragmentCallback(int account, String data) {
+        enter(account);
+        final int k = data.indexOf(':');
+        if (k < 0) return "";
+        final String op = data.substring(0, k);
+        final String arg = data.substring(k + 1);
+        String real = "";
+        switch (op) {
+            case "oa":
+                real = "accept";
+                break;
+            case "or":
+                real = "reject";
+                break;
+            case "oc":
+                real = "cancel";
+                break;
+            case "buy":
+                real = "buy";
+                break;
+            default:
+                return "";
+        }
+        final String err = real.equals("buy") ? unameDo(selfId(), "buy", arg, "", "") : unameDo(selfId(), real, "", arg, "");
+        walletPush(account);
+        if (err != null) return err;
+        switch (real) {
+            case "accept":
+                return "Оффер принят. GRAM зачислены.";
+            case "reject":
+                return "Оффер отклонён.";
+            case "cancel":
+                return "Оффер отозван.";
+            default:
+                return "Готово! Username ваш.";
+        }
+    }
+
+    private static void fragmentCommand(int account, String text) {
+        final String t = text == null ? "" : text.trim();
+        final String[] p = t.split("\\s+");
+        final String c = p[0].toLowerCase().replaceAll("@.*$", "");
+        final long me = selfId();
+        switch (c) {
+            case "/start":
+            case "/help":
+                say(account, FRAGMENT_ID, "BFragment — рынок коллекционных username.\n\n/usernames — ваши username\n/market — что продаётся\n/sell имя цена — выставить на продажу\n/unsell имя — снять с продажи\n/buy имя — купить по цене владельца\n/offer имя сумма [часы] — предложить свою цену (по умолчанию 48 ч)\n/offers — активные офферы\n/accept N, /reject N, /cancel N\n/transfer имя @пользователь — передать бесплатно\n/assign имя — сделать основным username\n/balance — баланс GRAM\n\nКомиссия при продаже 2%. Цены в GRAM.", 300);
+                return;
+            case "/balance":
+                say(account, FRAGMENT_ID, "Баланс кошелька Money: " + fmtGram(wbalOf(me) / (double) NANO) + " GRAM.", 300);
+                return;
+            case "/usernames": {
+                final StringBuilder sb = new StringBuilder();
+                for (String u : collUsernames()) {
+                    final double s = unameSale(u);
+                    sb.append("@").append(u).append(" — куплен за ").append(fmtGram(unameValue(u))).append(" GRAM");
+                    sb.append(s > 0 ? ", продаётся за " + fmtGram(s) + " GRAM" : "").append("\n");
+                }
+                say(account, FRAGMENT_ID, sb.length() == 0 ? "У вас нет коллекционных username. Купите на /market или получите в Gift Studio." : "Ваши username:\n" + sb, 300);
+                return;
+            }
+            case "/market": {
+                final StringBuilder sb = new StringBuilder();
+                final StringBuilder kb = new StringBuilder();
+                for (long pid : allProfiles()) {
+                    if (pid == me) continue;
+                    try {
+                        final JSONArray a = new JSONArray(prefsOf(pid).getString("coll_users", "[]"));
+                        for (int i = 0; i < a.length(); i++) {
+                            final String u = a.getString(i);
+                            final double s = unameSale(u);
+                            sb.append("@").append(u).append(" — ").append(plabel(pid));
+                            if (s > 0) {
+                                sb.append(", цена ").append(fmtGram(s)).append(" GRAM");
+                                if (kb.length() > 0) kb.append(";");
+                                kb.append("Купить @").append(u).append(" · ").append(fmtGram(s)).append(",buy:").append(u);
+                            } else {
+                                sb.append(", не продаётся (можно /offer)");
+                            }
+                            sb.append("\n");
+                        }
+                    } catch (Exception e) {
+                        FileLog.e(e);
+                    }
+                }
+                final String body = sb.length() == 0 ? "Пока ни у кого из локальных профилей нет username." : "Username других профилей:\n" + sb;
+                post(account, () -> {
+                    final Rec r = add(FRAGMENT_ID, false, body);
+                    r.mkb = kb.toString();
+                    save();
+                    deliver(account, r, true);
+                }, 300);
+                return;
+            }
+            case "/offers": {
+                unameSweep();
+                final StringBuilder sb = new StringBuilder();
+                final StringBuilder kb = new StringBuilder();
+                try {
+                    final JSONArray a = uoffers();
+                    for (int i = 0; i < a.length(); i++) {
+                        final JSONObject o = a.getJSONObject(i);
+                        if (!o.optString("state").equals("open")) continue;
+                        final boolean incoming = o.getLong("to") == me;
+                        if (!incoming && o.getLong("from") != me) continue;
+                        sb.append("#").append(o.getInt("id")).append(incoming ? " входящий: " : " исходящий: ").append(fmtGram(o.getLong("nano") / (double) NANO)).append(" GRAM за @").append(o.getString("name")).append(incoming ? " от " + plabel(o.getLong("from")) : " → " + plabel(o.getLong("to"))).append("\n");
+                        if (kb.length() > 0) kb.append(";");
+                        if (incoming) kb.append("Reject #").append(o.getInt("id")).append(",or:").append(o.getInt("id")).append("|Accept #").append(o.getInt("id")).append(",oa:").append(o.getInt("id"));
+                        else kb.append("Cancel #").append(o.getInt("id")).append(",oc:").append(o.getInt("id"));
+                    }
+                } catch (Exception e) {
+                    FileLog.e(e);
+                }
+                final String body = sb.length() == 0 ? "Активных офферов нет." : "Офферы:\n" + sb;
+                post(account, () -> {
+                    final Rec r = add(FRAGMENT_ID, false, body);
+                    r.mkb = kb.toString();
+                    save();
+                    deliver(account, r, true);
+                }, 300);
+                return;
+            }
+            case "/sell":
+            case "/unsell":
+            case "/buy":
+            case "/accept":
+            case "/reject":
+            case "/cancel":
+            case "/assign":
+            case "/transfer":
+            case "/offer": {
+                final String op = c.substring(1);
+                if (p.length < 2) {
+                    say(account, FRAGMENT_ID, "Не хватает аргументов. Напишите /help.", 300);
+                    return;
+                }
+                final boolean idOp = op.equals("accept") || op.equals("reject") || op.equals("cancel");
+                final String err = idOp
+                        ? unameDo(me, op, "", p[1], "")
+                        : unameDo(me, op, p[1], p.length > 2 ? p[2] : "", p.length > 3 ? p[3] : "");
+                walletPush(account);
+                applySelf(account);
+                say(account, FRAGMENT_ID, err != null ? err : "Готово.", 300);
+                return;
+            }
+            default:
+                say(account, FRAGMENT_ID, "Не понимаю. Напишите /help.", 300);
+        }
     }
 
     // ---------------------------------------------------------------- @stickers bot and sticker / emoji packs
@@ -9912,6 +10521,7 @@ public class ButterGramOffline {
         if (u.equalsIgnoreCase("GiftStudioBot")) return bot();
         if (u.equalsIgnoreCase("BotFather")) return fatherUser();
         if (u.equalsIgnoreCase("stickers")) return stickersUser();
+        if (u.equalsIgnoreCase("BFragment")) return fragmentUser();
         final Person p = personByUsername(u);
         if (p != null) return personUser(p);
         for (long pid : allProfiles()) {
@@ -9931,6 +10541,8 @@ public class ButterGramOffline {
         bi.description = desc;
         final String[][] cmds = uid == FATHER_ID
                 ? new String[][]{{"newbot", "Создать бота"}, {"mybots", "Мои боты"}, {"setname", "Сменить имя"}, {"setdescription", "Описание"}, {"setreply", "Ответ бота"}, {"deletebot", "Удалить бота"}}
+                : uid == FRAGMENT_ID
+                ? new String[][]{{"usernames", "Мои username"}, {"market", "Витрина"}, {"offers", "Офферы"}, {"sell", "Выставить на продажу"}, {"buy", "Купить"}, {"offer", "Сделать оффер"}, {"transfer", "Передать"}, {"balance", "Баланс"}}
                 : uid == STICKERS_ID
                 ? new String[][]{{"newpack", "Новый набор стикеров"}, {"newemojipack", "Новый набор эмодзи"}, {"addsticker", "Добавить в набор"}, {"mypacks", "Мои наборы"}, {"delpack", "Удалить набор"}}
                 : new String[][]{{"start", "Начать"}};
