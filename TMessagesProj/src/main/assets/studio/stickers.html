@@ -1,0 +1,513 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:"
+    />
+    <title>Стикеры</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        -webkit-tap-highlight-color: transparent;
+      }
+      :root {
+        color-scheme: light dark;
+        --bg: #eff2f5;
+        --card: white;
+        --text: #142131;
+        --hint: #78899a;
+        --blue: #268bd9;
+        --btn: #2797ed;
+        --line: #8999a52a;
+        --red: #e74747;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #101820;
+          --card: #1d2935;
+          --text: #fff;
+          --hint: #90a3b5;
+          --blue: #6abaff;
+          --btn: #318cda;
+        }
+      }
+      body {
+        margin: auto;
+        max-width: 670px;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          16px/1.35 Roboto,
+          system-ui,
+          sans-serif;
+        padding-bottom: 100px;
+      }
+      header,
+      .row,
+      .line,
+      nav {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      header {
+        height: 56px;
+        padding: 0 12px;
+        justify-content: space-between;
+        font-size: 17px;
+        font-weight: 600;
+        position: sticky;
+        top: 0;
+        background: var(--card);
+        z-index: 2;
+      }
+      header button {
+        min-width: 40px;
+        font-size: 22px;
+      }
+      button,
+      input {
+        font: inherit;
+        min-width: 0;
+        color: var(--text);
+        padding: 12px;
+        border: 0;
+        border-radius: 12px;
+        background: var(--card);
+      }
+      button {
+        cursor: pointer;
+        color: var(--blue);
+        background: transparent;
+        font-weight: 550;
+      }
+      button:active {
+        opacity: 0.6;
+      }
+      button:disabled {
+        opacity: 0.55;
+      }
+      .hero {
+        text-align: center;
+        padding: 26px 18px 16px;
+      }
+      h1 {
+        font-size: 23px;
+        margin: 12px 0 4px;
+        overflow-wrap: anywhere;
+        letter-spacing: -0.4px;
+      }
+      p,
+      small {
+        color: var(--hint);
+        font-size: 14px;
+        margin: 3px 0;
+      }
+      small {
+        display: block;
+      }
+      nav {
+        margin: 0 14px;
+        padding: 3px;
+        border-radius: 13px;
+        background: var(--line);
+        gap: 2px;
+      }
+      nav button {
+        flex: 1;
+        padding: 9px 2px;
+        color: var(--hint);
+        font-size: 14px;
+      }
+      nav .on {
+        background: var(--card);
+        color: var(--text);
+        border-radius: 11px;
+        box-shadow: 0 1px 5px #0001;
+      }
+      .card {
+        margin: 14px;
+        background: var(--card);
+        border-radius: 17px;
+        overflow: hidden;
+      }
+      .row {
+        width: 100%;
+        text-align: left;
+        border-bottom: 1px solid var(--line);
+        border-radius: 0;
+        color: var(--text);
+        padding: 12px 15px;
+      }
+      .row:last-child {
+        border: 0;
+      }
+      .row > div {
+        flex: 1;
+        min-width: 0;
+      }
+      .row b,
+      .row small {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font-weight: 500;
+        display: block;
+      }
+      .row small {
+        font-weight: 400;
+      }
+      .row i {
+        font-style: normal;
+        color: var(--hint);
+        font-size: 24px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 4px;
+        padding: 10px;
+      }
+      .grid button {
+        min-width: 0;
+        padding: 4px;
+      }
+      .grid span {
+        width: 100%;
+        height: auto;
+        aspect-ratio: 1;
+      }
+      .grid button.on {
+        background: #3390ec22;
+        box-shadow: inset 0 0 0 2px var(--blue);
+      }
+      .pic {
+        display: inline-grid;
+        place-items: center;
+        width: 52px;
+        height: 52px;
+        font-size: 34px;
+        overflow: hidden;
+        vertical-align: middle;
+      }
+      .pic img {
+        object-fit: contain;
+        max-width: 100%;
+        max-height: 100%;
+      }
+      .hero .pic {
+        width: 98px;
+        height: 98px;
+        font-size: 68px;
+      }
+      .fix {
+        position: fixed;
+        bottom: 0;
+        left: 0;
+        right: 0;
+        padding: 10px 14px calc(13px + env(safe-area-inset-bottom));
+        background: var(--bg);
+      }
+      .primary {
+        width: 100%;
+        max-width: 642px;
+        margin: auto;
+        display: block;
+        background: var(--btn);
+        color: white;
+        min-height: 48px;
+      }
+      .danger {
+        color: var(--red);
+      }
+      .action {
+        width: 100%;
+        text-align: left;
+        padding: 15px 18px;
+      }
+      label {
+        display: block;
+        padding: 13px 15px;
+        color: var(--blue);
+        font-size: 14px;
+        border-bottom: 1px solid var(--line);
+      }
+      input:not([type="checkbox"]) {
+        width: 100%;
+        font-size: 16px;
+        padding: 8px 0 2px;
+        outline: none;
+      }
+      input[type="checkbox"] {
+        accent-color: var(--btn);
+        width: 20px;
+        height: 20px;
+      }
+      .empty {
+        padding: 27px 19px;
+        text-align: center;
+        color: var(--hint);
+        font-size: 15px;
+      }
+      #note {
+        position: fixed;
+        bottom: 95px;
+        left: 50%;
+        transform: translateX(-50%);
+        border-radius: 16px;
+        background: #122231ed;
+        color: white;
+        padding: 13px;
+        max-width: 90%;
+        width: max-content;
+        z-index: 4;
+      }
+      #preview {
+        max-width: 100%;
+        max-height: 140px;
+      }
+      .symbol {
+        display: block;
+        margin: auto;
+        filter: drop-shadow(0 5px 8px #1584c72b);
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <button id="back" aria-label="Назад"></button><span id="title">Стикеры</span
+      ><button id="new" aria-label="Создать набор">＋</button>
+    </header>
+    <main id="main"></main>
+    <div id="note" hidden></div>
+    <script src="/bridge.js"></script>
+    <script>
+      const $ = (id) => document.getElementById(id),
+        esc = (v) => String(v ?? "").replace(/[&<>"']/g, (x) => "&#" + x.charCodeAt(0) + ";"),
+        call = (b) => localCall("/api/stickers", b);
+      try {
+        const theme = JSON.parse(
+          new URLSearchParams(location.hash.slice(1)).get("tgWebAppThemeParams") || "{}",
+        );
+        for (const [v, k] of Object.entries({
+          bg: "secondary_bg_color",
+          card: "bg_color",
+          text: "text_color",
+          hint: "hint_color",
+          blue: "link_color",
+          btn: "button_color",
+        }))
+          if (theme[k]) document.documentElement.style.setProperty("--" + v, theme[k]);
+        TelegramWebviewProxy.postEvent("web_app_ready", "{}");
+        TelegramWebviewProxy.postEvent("web_app_expand", "{}");
+      } catch {}
+      let packs = [],
+        tab = 0,
+        id = "",
+        item = "",
+        mode = "",
+        busy = false;
+      const cache = new Map(),
+        pic = (p, i) =>
+          '<span class="pic" data-pack="' + p.id + '" data-item="' + i.id + '">' + esc(i.alt) + "</span>",
+        pack = () => packs.find((p) => p.id == id),
+        fixed = (text, op) =>
+          '<div class="fix"><button class="primary" data-op="' + op + '">' + text + "</button></div>";
+      function toast(t) {
+        $("note").textContent = t;
+        $("note").hidden = false;
+        clearTimeout(toast.t);
+        toast.t = setTimeout(() => ($("note").hidden = true), 3300);
+      }
+      function previews() {
+        document.querySelectorAll(".pic").forEach(async (el) => {
+          const { pack: id, item } = el.dataset;
+          if (!cache.has(item))
+            cache.set(
+              item,
+              call({ op: "thumb", id, item })
+                .then((x) => x.png)
+                .catch(() => null),
+            );
+          const png = await cache.get(item);
+          if (!png || !el.isConnected) return;
+          const img = new Image();
+          img.alt = el.textContent;
+          img.src = png;
+          el.replaceChildren(img);
+        });
+      }
+      async function run(op = "state", extra = {}) {
+        if (busy) return;
+        busy = true;
+        try {
+          const r = await call({ op, id, item, ...extra });
+          if (!r.ok) throw Error(r.error);
+          packs = r.packs;
+          if (op == "new") id = r.selected;
+          if (op == "delete") id = "";
+          item = mode = "";
+          render();
+          if (op != "state") toast("Изменения сохранены");
+        } catch (e) {
+          const errors = {
+            SHORT_NAME_INVALID:
+              "Выберите другое короткое имя. Используйте латинские буквы, цифры и подчёркивания.",
+            STICKER_FORMAT_INVALID: "Проверьте формат и размер файла.",
+            STICKER_FILE_INVALID: "Не удалось прочитать файл.",
+          };
+          toast(Object.entries(errors).find(([key]) => e.message.includes(key))?.[1] || e.message);
+        } finally {
+          busy = false;
+        }
+      }
+      function render() {
+        const p = pack();
+        $("back").textContent = mode || p ? "‹" : "";
+        $("new").hidden = !!mode || !!p;
+        $("title").textContent = mode == "new" ? "Новый набор" : mode ? "Добавить" : p ? "Набор" : "Стикеры";
+        if (mode) {
+          $("main").innerHTML =
+            '<form id="edit"><div class="card">' +
+            (mode == "new"
+              ? '<label>Название<input name="title" placeholder="Например, Лесные друзья" maxlength="64" required></label><label>Короткое имя<input name="short" required pattern="[a-zA-Z][a-zA-Z0-9_]{2,63}" placeholder="forest_friends"></label><label class="line"><input type="checkbox" name="emoji">Набор эмодзи</label>'
+              : "") +
+            '<label>Файл PNG, WEBP или TGS · до 2 МБ<input required id="file" type="file" accept=".png,.webp,.tgs"></label><label>Эмодзи<input name="alt" value="😀" maxlength="20" required></label><div style="text-align:center"><img id="preview" hidden></div></div><div class="fix"><button class="primary">Сохранить</button></div></form>';
+          $("file").onchange = () => {
+            const f = $("file").files[0];
+            $("preview").hidden = true;
+            if (f && f.size <= 2097152 && /\.(png|webp)$/i.test(f.name)) {
+              const img = $("preview");
+              img.src = URL.createObjectURL(f);
+              img.onload = () => {
+                URL.revokeObjectURL(img.src);
+                img.hidden = false;
+              };
+            }
+          };
+          $("edit").onsubmit = (e) => {
+            e.preventDefault();
+            const f = $("file").files[0];
+            if (f.size > 2097152) return toast("Файл больше 2 МБ");
+            const data = Object.fromEntries(new FormData(e.target)),
+              reader = new FileReader();
+            reader.onload = () =>
+              run(mode, {
+                ...data,
+                emoji: !!data.emoji,
+                file: reader.result.split(",")[1],
+                ext: f.name.split(".").pop(),
+              });
+            reader.readAsDataURL(f);
+          };
+          return;
+        }
+        if (p) {
+          $("main").innerHTML =
+            '<div class="hero">' +
+            pic(p, p.items[0]) +
+            "<h1>" +
+            esc(p.title) +
+            "</h1><p>t.me/" +
+            (p.emoji ? "addemoji" : "addstickers") +
+            "/" +
+            esc(p.short) +
+            '</p></div><div class="card grid">' +
+            p.items
+              .map(
+                (i) =>
+                  '<button data-choose="' +
+                  i.id +
+                  '" class="' +
+                  (item == i.id ? "on" : "") +
+                  '">' +
+                  pic(p, i) +
+                  "</button>",
+              )
+              .join("") +
+            "</div>" +
+            (p.mine
+              ? '<div class="card">' +
+                (item
+                  ? '<button class="action" data-op="first">Сделать обложкой</button>' +
+                    (p.items.length > 1
+                      ? '<button class="action danger" data-op="remove">Удалить из набора</button>'
+                      : "")
+                  : "") +
+                '<button class="action" data-op="add">＋ Добавить файл</button><button class="action" data-op="rename">Изменить название</button><button class="action danger" data-op="delete">Удалить набор</button></div>'
+              : "") +
+            fixed(p.installed ? "Убрать из моих стикеров" : "Добавить набор", "install");
+        } else {
+          const list = packs.filter((p) => p.items.length && [p.mine, p.installed, true][tab]);
+          $("main").innerHTML =
+            '<div class="hero"><svg class="symbol" width="92" height="92" viewBox="0 0 96 96"><path fill="#48abf5" d="M47 4a44 44 0 1 0 7 87L91 54A44 44 0 0 0 47 4Z"/><path fill="#a5e0ff" d="M54 91Q45 50 91 54Z"/><g stroke="white" fill="none" stroke-width="5" stroke-linecap="round"><path d="M30 33v4m29-4v4M26 51q8 12 20 9"/></g></svg><h1>Мастерская стикеров</h1><p>Наборы стикеров и эмодзи на устройстве</p></div><nav>' +
+            ["Созданы", "Добавлены", "Все"]
+              .map(
+                (x, i) =>
+                  '<button data-tab="' + i + '" class="' + (i == tab ? "on" : "") + '">' + x + "</button>",
+              )
+              .join("") +
+            '</nav><div class="card">' +
+            (list
+              .map(
+                (x) =>
+                  '<button class="row" data-id="' +
+                  x.id +
+                  '">' +
+                  pic(x, x.items[0]) +
+                  "<div><b>" +
+                  esc(x.title) +
+                  "</b><small>" +
+                  (x.emoji ? "Эмодзи" : "Стикеры") +
+                  " · " +
+                  x.items.length +
+                  "</small></div><i>›</i></button>",
+              )
+              .join("") || '<div class="empty">Здесь пока пусто. Создайте набор из первого файла.</div>') +
+            "</div>" +
+            fixed("Создать набор", "new");
+        }
+        previews();
+      }
+      $("back").onclick = () => {
+        if (mode) mode = "";
+        else id = item = "";
+        render();
+      };
+      $("new").onclick = () => {
+        mode = "new";
+        render();
+      };
+      $("main").onclick = (e) => {
+        const b = e.target.closest("button");
+        if (!b || busy) return;
+        const d = b.dataset;
+        if (d.tab != null) {
+          tab = +d.tab;
+          render();
+        } else if (d.id) {
+          id = d.id;
+          render();
+        } else if (d.choose) {
+          item = item == d.choose ? "" : d.choose;
+          render();
+        } else if (d.op == "new" || d.op == "add") {
+          mode = d.op;
+          render();
+        } else if (d.op == "rename") {
+          const title = prompt("Новое название", pack().title);
+          if (title?.trim()) run("rename", { title });
+        } else if (
+          d.op &&
+          (!["delete", "remove"].includes(d.op) ||
+            confirm(d.op == "delete" ? "Удалить набор у всех локальных профилей?" : "Удалить стикер?"))
+        )
+          run(d.op);
+      };
+      run();
+    </script>
+  </body>
+</html>

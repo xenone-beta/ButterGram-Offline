@@ -1,0 +1,656 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'"
+    />
+    <title>BFragment</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        -webkit-tap-highlight-color: transparent;
+      }
+      :root {
+        color-scheme: dark;
+        --bg: #16232f;
+        --card: #20303f;
+        --line: #314352;
+        --muted: #91a7bb;
+        --blue: #52baff;
+        --green: #57d3a9;
+      }
+      body {
+        margin: 0 auto;
+        background: var(--bg);
+        color: #fff;
+        font:
+          15px/1.4 Roboto,
+          system-ui,
+          sans-serif;
+        max-width: 820px;
+        padding: 0 16px 54px;
+      }
+      header,
+      .flex,
+      .row,
+      .cell,
+      .amount,
+      nav {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      header {
+        height: 65px;
+        justify-content: space-between;
+      }
+      header b {
+        font-size: 20px;
+        letter-spacing: -0.7px;
+      }
+      svg {
+        display: block;
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+        color: inherit;
+        background: var(--card);
+        border: none;
+        border-radius: 11px;
+        padding: 12px;
+        min-width: 0;
+      }
+      button {
+        cursor: pointer;
+        font-weight: 600;
+      }
+      button:active {
+        opacity: 0.68;
+      }
+      button:disabled {
+        opacity: 0.45;
+      }
+      .amount {
+        font-size: 13px;
+        font-weight: 600;
+        gap: 5px;
+        color: var(--blue);
+        background: #20394f;
+        padding: 9px 11px;
+        border-radius: 18px;
+      }
+      nav {
+        gap: 20px;
+        overflow: auto;
+        scrollbar-width: none;
+        border-bottom: 1px solid var(--line);
+        margin: 0 -16px;
+        padding: 0 16px;
+      }
+      nav button,
+      .link {
+        flex: none;
+        color: var(--muted);
+        background: none;
+        border-radius: 0;
+        padding: 11px 0;
+        font-size: 14px;
+      }
+      nav .on {
+        color: var(--blue);
+        box-shadow: inset 0 -3px var(--blue);
+      }
+      .link {
+        color: var(--blue);
+      }
+      h1 {
+        font-size: 23px;
+        margin: 22px 0 4px;
+        letter-spacing: -0.5px;
+        overflow-wrap: anywhere;
+      }
+      p,
+      small,
+      .muted {
+        color: var(--muted);
+      }
+      p {
+        margin: 4px 0 16px;
+        font-size: 14px;
+      }
+      input,
+      select {
+        display: block;
+        width: 100%;
+        padding: 14px;
+        background: #101c27;
+        outline-color: var(--blue);
+      }
+      input::placeholder {
+        color: var(--muted);
+      }
+      select {
+        font-size: 14px;
+        padding: 11px;
+      }
+      .card {
+        background: var(--card);
+        border-radius: 15px;
+        overflow: hidden;
+        margin: 13px 0;
+      }
+      .row {
+        width: 100%;
+        justify-content: space-between;
+        text-align: left;
+        padding: 15px 14px;
+        border-bottom: 1px solid var(--line);
+        border-radius: 0;
+      }
+      .row:last-child {
+        border: 0;
+      }
+      .row > div:first-child,
+      .cell > div {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .row > div:last-child {
+        text-align: right;
+        flex: none;
+      }
+      .row small,
+      .cell small {
+        display: block;
+        font-weight: 400;
+        font-size: 12px;
+        margin-top: 3px;
+      }
+      .row b,
+      .link,
+      .blue {
+        color: var(--blue);
+      }
+      .green {
+        color: var(--green);
+      }
+      .head {
+        font-size: 12px;
+        color: var(--muted);
+        padding: 11px 14px;
+        background: #253747;
+      }
+      .chip {
+        display: inline-block;
+        font-size: 12px;
+        color: var(--green);
+        background: #1b423e;
+        border-radius: 6px;
+        padding: 3px 7px;
+      }
+      .pad {
+        padding: 16px;
+      }
+      .spread {
+        justify-content: space-between;
+      }
+      .center {
+        text-align: center;
+      }
+      .money {
+        font-weight: 650;
+        font-size: 23px;
+        letter-spacing: -0.6px;
+      }
+      .primary {
+        background: #239de0;
+        color: white;
+      }
+      .actions {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+        gap: 9px;
+        margin: 12px 0;
+      }
+      .actions button {
+        font-size: 14px;
+      }
+      .star {
+        font-size: 24px;
+        color: #ffc857;
+        background: transparent;
+      }
+      .empty {
+        text-align: center;
+        padding: 35px 20px;
+        color: var(--muted);
+      }
+      dialog {
+        background: var(--card);
+        border: 0;
+        color: white;
+        border-radius: 20px;
+        width: min(94%, 420px);
+        padding: 20px;
+      }
+      dialog::backdrop {
+        background: #0009;
+      }
+      dialog h2 {
+        margin: 0 0 12px;
+        font-size: 20px;
+        overflow-wrap: anywhere;
+      }
+      dialog input,
+      dialog select {
+        margin: 10px 0;
+      }
+      dialog button:not(.primary) {
+        background: #2c4154;
+      }
+      #toast {
+        position: fixed;
+        bottom: 20px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: #070e17;
+        padding: 12px 18px;
+        border-radius: 12px;
+        max-width: 90%;
+        width: max-content;
+        z-index: 5;
+      }
+      footer {
+        color: var(--muted);
+        font-size: 12px;
+        text-align: center;
+        padding: 18px 0;
+      }
+      .stamp {
+        color: var(--blue);
+        font-size: 12px;
+        letter-spacing: 1.6px;
+      }
+      @media (max-width: 365px) {
+        body {
+          padding: 0 11px 24px;
+        }
+        nav {
+          margin: 0 -11px;
+          padding: 0 11px;
+        }
+        header b {
+          font-size: 17px;
+        }
+        .row {
+          font-size: 13px;
+        }
+        .amount {
+          font-size: 11px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="flex">
+        <svg width="30" height="32" viewBox="0 0 32 32">
+          <path fill="#48b7f5" d="M1 4h30L16 30z" />
+          <path fill="#16232f" d="M7 8h8v14zm11 0h7l-7 13z" /></svg
+        ><b>BFragment</b>
+      </div>
+      <button id="balance" class="amount" title="Обновить баланс">◇ GRAM</button>
+    </header>
+    <nav id="tabs"></nav>
+    <main id="main"></main>
+    <footer>ButterGram Offline · Локальные сделки в GRAM<br />Комиссия при продаже 2%</footer>
+    <dialog id="modal"><form id="form"></form></dialog>
+    <div id="toast" hidden></div>
+    <script src="/bridge.js"></script>
+    <script>
+      const $ = (id) => document.getElementById(id),
+        esc = (v) => String(v ?? "").replace(/[&<>"']/g, (x) => "&#" + x.charCodeAt(0) + ";"),
+        money = (x) => Number(x).toLocaleString("ru-RU", { maximumFractionDigits: 9 }),
+        title = (n) => esc(n[0] == "+" ? n : "@" + n),
+        date = (t) =>
+          new Date(t * 1000).toLocaleString("ru-RU", {
+            day: "numeric",
+            month: "short",
+            hour: "2-digit",
+            minute: "2-digit",
+          });
+      const tabs = ["Имена", "Номера", "Мои активы", "Офферы", "Избранное"],
+        labels = {
+          buy: "Купить",
+          offer: "Предложить цену",
+          sell: "Выставить на продажу",
+          unsell: "Снять с продажи",
+          assign: "Назначить профилю",
+          transfer: "Передать",
+          auction: "Начать аукцион",
+          stop: "Отменить аукцион",
+          bid: "Сделать ставку",
+          accept: "Принять",
+          reject: "Отклонить",
+          cancel: "Отозвать",
+        };
+      let state,
+        tab = 0,
+        selected = "",
+        query = "",
+        filter = "all",
+        sort = "default",
+        busy = false;
+      const tell = (s) => {
+        $("toast").textContent = s;
+        $("toast").hidden = false;
+        clearTimeout(tell.t);
+        tell.t = setTimeout(() => ($("toast").hidden = true), 3500);
+      };
+      const act = (op, primary = false) =>
+        '<button data-op="' + op + '" class="' + (primary ? "primary" : "") + '">' + labels[op] + "</button>";
+      async function call(data = {}) {
+        if (busy) return;
+        busy = true;
+        try {
+          const r = await localCall("/api/fragment", data);
+          if (!r.ok) throw Error(r.error);
+          state = r;
+          render();
+          if (data.op && data.op != "favorite") tell("Готово");
+        } catch (e) {
+          const errors = {
+            BID_TOO_LOW: "Ставка должна быть выше текущей.",
+            PRICE_CHANGED: "Цена или владелец изменились. Обновите список.",
+            BALANCE_TOO_LOW: "Недостаточно GRAM на локальном балансе.",
+            AUCTION_LOCKED: "Отменить аукцион после первой ставки нельзя.",
+            AUCTION_INVALID: "Торги закончились или недоступны.",
+            PRICE_INVALID: "Проверьте сумму в GRAM.",
+          };
+          tell(Object.entries(errors).find(([key]) => e.message.includes(key))?.[1] || e.message);
+        } finally {
+          busy = false;
+        }
+      }
+      function rows() {
+        const items = state.assets
+          .map((a, i) => ({ ...a, i }))
+          .filter(
+            (a) =>
+              [!a.name.startsWith("+"), a.name.startsWith("+"), a.mine, false, a.favorite][tab] &&
+              a.name.toLowerCase().includes(query.toLowerCase().replace("@", "")) &&
+              (filter == "all" ||
+                (filter == "bid" ? a.auction : filter == "sale" ? a.price > 0 : !a.auction && !a.price)),
+          );
+        const cost = (a) => a.auction?.price || a.price || 0;
+        items.sort((a, b) =>
+          sort == "low"
+            ? cost(a) - cost(b)
+            : sort == "high"
+              ? cost(b) - cost(a)
+              : sort == "end"
+                ? (a.auction?.ends || Infinity) - (b.auction?.ends || Infinity)
+                : Number(!!b.auction) - Number(!!a.auction) || cost(b) - cost(a),
+        );
+        $("rows").innerHTML = items.length
+          ? '<div class="row head"><span>Актив · ' +
+            items.length +
+            "</span><span>Цена в GRAM</span></div>" +
+            items
+              .map(
+                (a) =>
+                  '<button class="row" data-index="' +
+                  a.i +
+                  '"><div><b>' +
+                  title(a.name) +
+                  "</b><small>" +
+                  esc(a.mine ? "Ваш актив" : a.label) +
+                  (a.favorite ? " ★" : "") +
+                  "</small></div><div>" +
+                  (cost(a) ? "◇ " + money(cost(a)) : "—") +
+                  '<small class="' +
+                  (a.auction ? "blue" : a.price ? "green" : "") +
+                  '">' +
+                  (a.auction
+                    ? "До " + date(a.auction.ends)
+                    : a.price
+                      ? "Продаётся"
+                      : "Можно предложить цену") +
+                  "</small></div></button>",
+              )
+              .join("")
+          : '<div class="empty">' +
+            (state.assets.length
+              ? "Нет подходящих активов"
+              : "Добавьте коллекционное имя или номер в Gift Studio. Затем откройте рынок снова.") +
+            "</div>";
+      }
+      function render() {
+        $("balance").textContent = "◇ " + money(state.balance) + " GRAM";
+        $("tabs").innerHTML = tabs
+          .map(
+            (t, i) =>
+              '<button data-tab="' +
+              i +
+              '" class="' +
+              (i == tab ? "on" : "") +
+              '">' +
+              t +
+              (i == 3 && state.offers.length ? " " + state.offers.length : "") +
+              "</button>",
+          )
+          .join("");
+        const a = state.assets.find((x) => x.name == selected);
+        if (a) {
+          const b = a.auction,
+            price = b?.price || a.price;
+          $("main").innerHTML =
+            '<div class="flex spread"><button class="link" data-back>‹ Назад</button><button aria-label="Избранное" class="star" data-op="favorite">' +
+            (a.favorite ? "★" : "☆") +
+            '</button></div><div class="stamp">' +
+            (a.name[0] == "+" ? "КОЛЛЕКЦИОННЫЙ НОМЕР" : "КОЛЛЕКЦИОННОЕ ИМЯ") +
+            '</div><h1 style="margin-top:5px">' +
+            title(a.name) +
+            "</h1><p>Владелец · " +
+            esc(a.label) +
+            (a.active ? " · В профиле" : "") +
+            '</p><div class="card pad"><div class="flex spread"><small>' +
+            (b
+              ? b.bids.length
+                ? "Лучшая ставка"
+                : "Стартовая цена"
+              : price
+                ? "Цена продажи"
+                : "Последняя оценка") +
+            '</small><span class="chip">' +
+            (b ? "Аукцион" : price ? "Продаётся" : "У владельца") +
+            '</span></div><div class="money">◇ ' +
+            money(price || a.value) +
+            " GRAM</div>" +
+            (b ? "<small>До " + date(b.ends) + (b.leading ? " · Вы лидируете" : "") + "</small>" : "") +
+            '</div><div class="actions">' +
+            (a.mine
+              ? b
+                ? b.bids.length
+                  ? ""
+                  : act("stop")
+                : act(price ? "unsell" : "sell", true) +
+                  act("auction") +
+                  act("transfer") +
+                  (a.active ? "" : act("assign"))
+              : b
+                ? act("bid", true)
+                : (price ? act("buy", true) : "") + act("offer", !price)) +
+            "</div>" +
+            historyRows("Ставки", b?.bids) +
+            historyRows("История владельцев", a.history);
+          return;
+        }
+        selected = "";
+        if (tab == 3) {
+          $("main").innerHTML =
+            "<h1>Предложения</h1><p>Сумма резервируется до ответа или истечения срока.</p>" +
+            (state.offers
+              .map(
+                (o, i) =>
+                  '<div class="card pad" data-offer="' +
+                  i +
+                  '"><div class="flex spread"><b>' +
+                  title(o.name) +
+                  "</b><b>◇ " +
+                  money(o.price) +
+                  "</b></div><p>" +
+                  (o.incoming ? "От " : "Для ") +
+                  esc(o.who) +
+                  " · до " +
+                  date(o.ends) +
+                  '</p><div class="actions">' +
+                  (o.incoming ? act("accept", true) + act("reject") : act("cancel")) +
+                  "</div></div>",
+              )
+              .join("") || '<div class="card empty">Нет открытых предложений</div>');
+          return;
+        }
+        $("main").innerHTML =
+          "<h1>" +
+          ["Коллекционные имена", "Коллекционные номера", "Мои активы", "", "Избранное"][tab] +
+          "</h1><p>" +
+          [
+            "Покупайте и продавайте имена для профиля.",
+            "Номера +888 для локальных профилей.",
+            esc(state.user) + " · Выберите актив для управления.",
+            "",
+            "Отмеченные имена и номера.",
+          ][tab] +
+          '</p><input type="search" id="search" placeholder="Поиск по имени или номеру"><div class="flex" style="margin-top:10px"><select id="filter"><option value="all">Все статусы</option><option value="bid">Аукционы</option><option value="sale">Продаются</option><option value="held">У владельцев</option></select><select id="sort"><option value="default">Сначала торги</option><option value="low">Дешевле</option><option value="high">Дороже</option><option value="end">Скоро конец</option></select></div><div class="card" id="rows"></div>';
+        $("search").value = query;
+        $("filter").value = filter;
+        $("sort").value = sort;
+        $("search").oninput = (e) => {
+          query = e.target.value;
+          rows();
+        };
+        $("filter").onchange = (e) => {
+          filter = e.target.value;
+          rows();
+        };
+        $("sort").onchange = (e) => {
+          sort = e.target.value;
+          rows();
+        };
+        rows();
+      }
+      function historyRows(t, arr) {
+        return !arr?.length
+          ? ""
+          : '<div class="card"><div class="row head">' +
+              t +
+              "</div>" +
+              arr
+                .slice()
+                .reverse()
+                .map(
+                  (x) =>
+                    '<div class="row"><div>' +
+                    esc(x.who || x.from + " → " + x.to) +
+                    "<small>" +
+                    date(x.date) +
+                    "</small></div><div>◇ " +
+                    money(x.price) +
+                    "</div></div>",
+                )
+                .join("") +
+              "</div>";
+      }
+      function confirmOp(op, a) {
+        if (op == "favorite") return call({ op, name: a.name });
+        const amount = ["sell", "bid", "auction", "offer"].includes(op);
+        const cost = op == "buy" || op == "accept" ? "<p>Сумма сделки · " + money(a.price) + " GRAM</p>" : "";
+        $("form").innerHTML =
+          "<h2>" +
+          labels[op] +
+          '<br><span class="blue">' +
+          title(a.name) +
+          "</span></h2>" +
+          cost +
+          (amount
+            ? '<input name="arg" inputmode="decimal" maxlength="18" placeholder="Сумма в GRAM" required>'
+            : "") +
+          (["offer", "auction"].includes(op)
+            ? '<label>Срок в часах<input type="number" name="hours" min="1" max="168" value="24" required></label>'
+            : "") +
+          (op == "transfer"
+            ? '<select name="arg" required><option value="">Выберите получателя</option>' +
+              state.profiles
+                .map((p) => '<option value="' + esc(p.id) + '">' + esc(p.title) + "</option>")
+                .join("") +
+              "</select>"
+            : "") +
+          "<p>" +
+          ({
+            auction: "После первой ставки отменить торги нельзя.",
+            bid: "Ставка резервируется до конца торгов или более высокой ставки.",
+            offer: "Сумма будет зарезервирована до ответа.",
+            transfer: "Актив перейдёт получателю бесплатно.",
+          }[op] || "Операция действует только в ButterGram.") +
+          '</p><div class="actions"><button type="button" id="dismiss">Отмена</button><button class="primary">Подтвердить</button></div>';
+        $("dismiss").onclick = () => $("modal").close();
+        $("form").onsubmit = (e) => {
+          e.preventDefault();
+          const input = Object.fromEntries(new FormData(e.target));
+          $("modal").close();
+          call({ op, name: a.name, owner: a.owner, price: a.price, arg: String(a.id || ""), ...input });
+        };
+        $("modal").showModal();
+      }
+      document.addEventListener("click", (e) => {
+        const b = e.target.closest("button");
+        if (!b || busy || !state) return;
+        const d = b.dataset;
+        if (d.tab != null) {
+          tab = +d.tab;
+          selected = query = "";
+          filter = "all";
+          sort = "default";
+          render();
+        }
+        if (d.index != null) {
+          selected = state.assets[d.index].name;
+          render();
+          scrollTo(0, 0);
+        }
+        if (d.back != null) {
+          selected = "";
+          render();
+        }
+        if (d.op) {
+          const o = b.closest("[data-offer]");
+          confirmOp(d.op, o ? state.offers[+o.dataset.offer] : state.assets.find((x) => x.name == selected));
+        }
+      });
+      $("balance").onclick = () => call();
+      try {
+        TelegramWebviewProxy.postEvent("web_app_ready", "{}");
+        TelegramWebviewProxy.postEvent("web_app_expand", "{}");
+      } catch {}
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && !$("modal").open) call();
+      });
+      setInterval(() => {
+        if (
+          state &&
+          !document.hidden &&
+          !$("modal").open &&
+          state.assets.some((a) => a.auction && a.auction.ends * 1000 < Date.now())
+        )
+          call();
+      }, 5000);
+      call();
+    </script>
+  </body>
+</html>

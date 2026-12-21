@@ -2,7 +2,7 @@
 <html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Gift Studio</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:"><title>Gift Studio</title>
 <style>
 :root{--bg:#fff;--sec:#efeff4;--cell:#fff;--text:#000;--hint:#8e8e93;--line:#c8c7cc66;--btn:#3390ec;--btnt:#fff;--link:#3390ec;--red:#ff3b30;--green:#34c759;--shadow:0 1px 2px #0001}
 @media (prefers-color-scheme:dark){:root{--bg:#1c1c1d;--sec:#0f0f0f;--cell:#1c1c1d;--text:#fff;--hint:#8d8d93;--line:#54545899;--btn:#3e88f7;--link:#6ab3f3;--red:#ff453a;--green:#32d74b;--shadow:none}}
@@ -68,13 +68,37 @@ pre{margin:0;padding:12px 16px;white-space:pre-wrap;word-break:break-all;font:12
 .pv .pat{position:absolute;inset:0;display:flex;flex-wrap:wrap;justify-content:space-around;align-content:space-around;font-size:22px;opacity:.16;padding:8px;overflow:hidden}
 .chips{display:flex;gap:6px;flex-wrap:wrap;padding:10px 16px}
 .chip{background:var(--sec);border-radius:12px;padding:4px 10px;font-size:13px;color:var(--hint)}
+body{max-width:760px;margin:auto}
+#top{background:var(--cell);border-bottom:1px solid var(--line)}
+#top .r{font-size:21px}
+#view{padding-bottom:calc(110px + env(safe-area-inset-bottom))}
+#tabs{max-width:760px;margin:auto;padding-top:5px}
+#tabs button i{width:53px;display:flex;justify-content:center;align-items:center;margin:0 auto 2px;padding:4px 0;border-radius:20px}
+#tabs button.on i{background:color-mix(in srgb,var(--btn) 14%,transparent)}
+#tabs button.on{font-weight:600}
+.hero.catalog{display:flex;align-items:center;text-align:left;gap:14px;background:var(--cell);margin:14px;border-radius:19px;padding:16px}
+.catalog .av{margin:0;width:64px;height:64px;border-radius:20px;background:linear-gradient(145deg,#65d6ff,#4389fa 65%,#7167fc);box-shadow:inset 0 1px 2px #fff5}
+.catalog .av svg{width:33px;height:33px}
+.catalog h2{font-size:21px;letter-spacing:-.4px}
+.catalog p{font-size:13px;margin:3px 0 0}
+.catalog button{background:var(--btn);color:var(--btnt);border:0;border-radius:24px;padding:9px 13px;font-weight:600;margin-left:auto}
+.filters{display:flex;gap:6px;overflow:auto;scrollbar-width:none;padding:0 14px 6px}
+.filters button{border:0;border-radius:19px;padding:9px 14px;flex:none;background:var(--cell);color:var(--hint);font-size:14px;font-weight:500}
+.filters .on{background:var(--btn);color:var(--btnt)}
+.grid{grid-template-columns:repeat(auto-fill,minmax(99px,1fr));gap:8px}
+.tile:not(.u){background:radial-gradient(ellipse at 50% 24%,color-mix(in srgb,var(--btn) 11%,var(--cell)),var(--cell) 75%);box-shadow:none;padding-top:17px}
+.tile:not(.u) .nm{color:var(--text);font-weight:550}
+.tile .pr{background:#ffb50020;color:#d79208}
+.tile .rb{z-index:1}
+.tile .e{filter:drop-shadow(0 4px 5px #0001)}
+.grp{border-radius:16px;box-shadow:none}
+.main{max-width:730px;margin:auto}
+@media(max-width:350px){.grid{grid-template-columns:repeat(3,minmax(0,1fr))}.catalog button{font-size:11px;padding:8px}.catalog .av{width:43px;height:43px}.catalog h2{font-size:17px}}
 </style></head><body>
 <div id="top"><button class="l" id="tl"></button><div class="t" id="tt">Gift Studio</div><button class="r" id="tr"></button></div>
 <div id="view"></div><div id="main"></div>
 <div class="tabs" id="tabs"></div><div id="toast"></div>
-<script>
-const K=new URLSearchParams(location.search).get('k')||sessionStorage.getItem('k')||'';
-try{sessionStorage.setItem('k',K)}catch(e){}
+<script src="/bridge.js"></script><script>
 try{const tp=JSON.parse(new URLSearchParams(location.hash.slice(1)).get('tgWebAppThemeParams')||'{}'),m={bg_color:'--sec',secondary_bg_color:'--sec',section_bg_color:'--cell',text_color:'--text',hint_color:'--hint',link_color:'--link',button_color:'--btn',button_text_color:'--btnt',destructive_text_color:'--red'},st=document.documentElement.style;if(tp.secondary_bg_color||tp.bg_color)st.setProperty('--sec',tp.secondary_bg_color||tp.bg_color);if(tp.section_bg_color||tp.bg_color){st.setProperty('--cell',tp.section_bg_color||tp.bg_color);st.setProperty('--bg',tp.bg_color||tp.section_bg_color)}for(const k of ['text_color','hint_color','link_color','button_color','button_text_color','destructive_text_color'])if(tp[k])st.setProperty(m[k],tp[k])}catch(e){}
 try{const w=window.TelegramWebviewProxy;if(w){w.postEvent('web_app_ready','');w.postEvent('web_app_expand','');w.postEvent('web_app_set_header_color',JSON.stringify({color_key:'bg_color'}))}}catch(e){}
 let S=null,tab='gifts',stack=[],form={};
@@ -82,9 +106,9 @@ const IC={'gift': '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" s
 const TABS=[['gifts',IC.gift,'Подарки'],['people',IC.users,'Люди'],['chats',IC.chat,'Чаты'],['wallet',IC.star,'Кошелёк'],['more',IC.gear,'Ещё']];
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const toast=t=>{const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(()=>e.style.display='none',1800)};
-async function api(p,b,raw,q){try{const r=await fetch(p+(q?'?'+q:''),{method:'POST',headers:{'X-K':K},body:raw||JSON.stringify(b||{})});const j=await r.json();if(j.ok===false)toast('Ошибка: '+(j.error||''));return j}catch(e){toast('Нет связи');return{ok:false}}}
-async function load(){const r=await fetch('/api/state',{method:'POST',headers:{'X-K':K},body:'{}'});S=await r.json();render()}
-let gq='';
+async function api(p,b,raw,q){try{const j=await localCall(p,b,raw,q);if(j.ok===false)toast(j.error);return j}catch(e){toast(e.message);return{ok:false}}}
+async function load(){S=await localCall('/api/state');if(S.ok===false)throw Error(S.error);render()}
+let gq='',category=0;
 const go=(page,arg)=>{const c=stack[stack.length-1];if(c)c.y=scrollY;else go.ty=scrollY;stack.push({page,arg});try{history.pushState({d:stack.length},'')}catch(e){}render();scrollTo(0,0)},back=()=>{if(!stack.length)return;stack.pop();render();const c=stack[stack.length-1];scrollTo(0,c?(c.y||0):(go.ty||0))};
 addEventListener('popstate',()=>{if(stack.length){stack.pop();render();const c=stack[stack.length-1];scrollTo(0,c?(c.y||0):(go.ty||0))}});
 const focusQ=()=>{const e=document.getElementById('gq');if(e){e.focus();try{e.setSelectionRange(e.value.length,e.value.length)}catch(x){}}};
@@ -127,10 +151,10 @@ function render(){
 }
 const pages={
 gifts(){bar('Подарки',0,['＋',()=>go('gift',0)]);
- const l=S.gifts.filter(g=>!gq||(g.title+' '+g.id).toLowerCase().includes(gq.toLowerCase()));
- return `<div class="hero"><div class="av">${IC.gift}</div><h2>Gift Studio</h2><p>Магазин подарков · баланс ${S.profile.stars} Stars</p></div>`+
+ const l=S.gifts.filter(g=>[true,!g.supply||g.sold<g.supply,g.supply>0,g.prem,g.supply>0&&g.sold>=g.supply][category]).filter(g=>!gq||(g.title+' '+g.id).toLowerCase().includes(gq.toLowerCase()));
+ return `<div class="hero catalog"><div class="av">${IC.gift}</div><div><h2>Gift Studio</h2><p>⭐ ${Number(S.profile.stars).toLocaleString('ru-RU')} Stars</p></div><button onclick="go('gift',0)">Создать</button></div>`+
  `<div class="srch"><input id="gq" placeholder="Поиск по названию или ID" value="${esc(gq)}" oninput="gq=this.value;render();focusQ()"></div>`+
- `<div class="sec"><div class="sh">Магазин</div>${l.length?`<div class="grid">${l.map(g=>`<div class="tile" onclick="go('gift',${g.id})">${g.supply?`<div class="rb">${g.sold} из ${g.supply}</div>`:''}<div class="e">${g.file?th('gift',g.id,null,g.glyph):esc(g.glyph)}</div><div class="nm">${esc(g.title)}${g.prem?' ⭐P':''}</div><div class="pr">${g.price} ⭐</div></div>`).join('')}</div>`:'<div class="grp"><div class="empty">Пока нет подарков</div></div>'}<div class="sf">Подарки из этого списка появляются в окне «Подарить» в Telegram. Нажмите на подарок, чтобы изменить его.</div></div>`},
+ `<div class="filters">${['Все','В наличии','Лимитированные','Premium','Распроданы'].map((x,i)=>`<button class="${category===i?'on':''}" onclick="category=${i};render()">${x}</button>`).join('')}</div><div class="sec"><div class="sh">Подарки · ${l.length}</div>${l.length?`<div class="grid">${l.map(g=>`<div class="tile" onclick="go('gift',${g.id})">${g.supply?`<div class="rb">${g.sold} из ${g.supply}</div>`:''}<div class="e">${g.file?th('gift',g.id,null,g.glyph):esc(g.glyph)}</div><div class="nm">${esc(g.title)}${g.prem?' ⭐P':''}</div><div class="pr">${g.price} ⭐</div></div>`).join('')}</div>`:'<div class="grp"><div class="empty">Пока нет подарков</div></div>'}<div class="sf">Подарки из этого списка появляются в окне «Подарить» в Telegram. Нажмите на подарок, чтобы изменить его.</div></div>`},
 gift(id){const g=id?S.gifts.find(x=>x.id==id):{title:'',supply:100,price:50,upgrade:0,issuer:'',glyph:'🎁'};
  bar(id?g.title:'Новый подарок',['Подарки',back],null);mainBtn('Сохранить',`saveGift(${id})`);
  return `<div class="hero"><div class="av">${g.file?th('gift',g.id,null,g.glyph):esc(g.glyph)}</div></div>`+grp()+fld('e_title','Название',g.title)+fld('e_supply','Тираж (0 — без лимита)',g.supply,'','number')+fld('e_price','Цена в звёздах',g.price,'','number')+fld('e_upgrade','Цена улучшения в ⭐ (0 — без улучшения)',g.upgrade||0,'','number')+fld('e_issuer','Издатель (username, me, bot или пусто)',g.issuer)+fld('e_wl','Белый список покупки (ID через запятую, пусто — все)',g.wl||'')+`<label class="fld"><span>Кто может купить</span><select id="e_prem"><option value="0">Все</option><option value="1"${g.prem?' selected':''}>Только Premium</option></select></label>`+`<label class="fld"><span>Крафт этого подарка</span><select id="e_craft"><option value="0">Выключен</option><option value="1"${g.craft?' selected':''}>Включён</option></select></label>`+fld('e_craftp','Шанс крафта за один подарок, % (1–100)',g.craftPct||25,'','number')+end()+
@@ -212,7 +236,7 @@ async function saveBadge(id){const j=await api('/api/badge/save',{id,glyph:val('
 async function setBadge(id){await api('/api/badge/set',{id});toast('Готово');load()}
 async function delBadge(id){if(confirm('Удалить значок?')){await api('/api/badge/delete',{id});stack=[];load()}}
 async function saveProfile(){if((await api('/api/profile',{name:val('p_name'),last:val('p_last'),username:val('p_username'),about:val('p_about'),phone:val('p_phone'),})).ok){toast('Сохранено');load()}}
-async function collAdd(kind,value,ton){const b={kind,value};if(ton!==''&&ton!=null)b.ton=parseFloat(String(ton).replace(',','.'))||0;await api('/api/coll',b);toast('Готово');load()}
+async function collAdd(kind,value,ton){const b={kind,value};if(ton!==''&&ton!=null)b.ton=parseFloat(String(ton).replace(',','.'))||0;if((await api('/api/coll',b)).ok){toast('Готово');load()}}
 async function collVal(kind,value){const v=prompt('Ценность в TON',(S.coll.vals||{})[(kind=='username'?'u:'+value.toLowerCase():'p:'+value)]?.ton||'');if(v===null)return;if((await api('/api/coll/value',{kind,value,ton:parseFloat(String(v).replace(',','.'))||0})).ok){toast('Сохранено');load()}}
 async function collDel(kind,value){await api('/api/coll',{kind,value,remove:true});load()}
 async function sendMsg(to){const t=val('m_text');if(!t)return;await api('/api/msg',{to,text:t});toast('Отправлено');document.getElementById('m_text').value=''}
@@ -238,5 +262,5 @@ async function planDel(id,num){if((await api('/api/plan/del',{id,num})).ok){load
 async function upMine(uid){if((await api('/api/mine/upgrade',{uid})).ok){toast('Подарок улучшен');load()}}
 function avaUpload(target){pick(f=>{const im=new Image();im.onload=async()=>{const k=Math.min(1,800/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);c.getContext('2d').drawImage(im,0,0,c.width,c.height);const j=await api('/api/avatar',{target,data:c.toDataURL('image/jpeg',.9)});if(j.ok){toast('Аватарка обновлена');load()}};im.src=URL.createObjectURL(f)})}
 async function avaClear(target){if((await api('/api/avatar',{target,clear:true})).ok){toast('Убрана');load()}}
-load().catch(e=>{$('#view').innerHTML='<div class="empty">Нет связи с локальным сервером<br>'+esc(e)+'</div>'});
+load().catch(e=>{$('#view').innerHTML='<div class="empty">Не удалось открыть студию<br>'+esc(e)+'</div>'});
 </script></body></html>

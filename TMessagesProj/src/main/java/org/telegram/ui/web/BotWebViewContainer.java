@@ -107,6 +107,7 @@ import org.telegram.messenger.SvgHelper;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
 import org.telegram.messenger.Utilities;
+import org.telegram.messenger.ButterGramStudio;
 import org.telegram.messenger.VideoEditedInfo;
 import org.telegram.messenger.browser.Browser;
 import org.telegram.messenger.utils.tlutils.TLKeyboardHelper;
@@ -1476,6 +1477,23 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                         }
                     }
             );
+            final String offlineOrigin = ButterGramStudio.origin(bridgeWebView.offlineBotId);
+            if (offlineOrigin != null) {
+                WebViewCompat.addWebMessageListener(bridgeWebView, "ButterLocal", Collections.singleton(offlineOrigin),
+                    (view, message, source, mainFrame, reply) -> {
+                        final BotWebViewContainer parent = bridgeWebView.botWebViewContainer;
+                        if (!mainFrame || parent == null || source == null || !offlineOrigin.equals(source.getScheme() + "://" + source.getAuthority())) return;
+                        final String data = message.getData();
+                        final int slot = parent.currentAccount;
+                        if (data == null) return;
+                        Utilities.stageQueue.postRunnable(() -> {
+                            final String result = ButterGramStudio.dispatch(slot, bridgeWebView.offlineBotId, data);
+                            AndroidUtilities.runOnUIThread(() -> {
+                                if (parent == bridgeWebView.botWebViewContainer && slot == parent.currentAccount) reply.postMessage(result);
+                            });
+                        });
+                    });
+            }
             webView.botWebMessageListenerAdded = true;
         }
 
@@ -3991,8 +4009,11 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
             FileLog.d("[webview] #" + tag + " " + s);
         }
 
+        private final long offlineBotId;
+
         public MyWebView(Context context, boolean bot, long botId) {
             super(context);
+            offlineBotId = bot ? botId : 0;
             this.bot = bot;
             d("created new webview " + this);
 
@@ -4131,6 +4152,10 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                 @Nullable
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                    if (request != null && offlineBotId != 0) {
+                        WebResourceResponse asset = ButterGramStudio.asset(offlineBotId, request.getUrl());
+                        if (asset != null) return asset;
+                    }
                     d("shouldInterceptRequest " + (request == null ? null : request.getUrl()));
                     if (request != null && isTonsite(request.getUrl())) {
                         d("proxying ton");
