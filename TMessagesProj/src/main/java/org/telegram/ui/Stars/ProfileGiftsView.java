@@ -14,6 +14,7 @@ import android.graphics.Paint;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.os.Build;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
@@ -179,6 +180,9 @@ public class ProfileGiftsView extends View implements NotificationCenter.Notific
         public AnimatedEmojiDrawable patternDrawable;
         private RadialGradient glowShader, bubbleShader;
         private Paint glowPaint, bubbleFill;
+        // Telegram Android 13.4.6, ProfileGiftsView. Cache even a failed attempt.
+        private Paint sphere;
+        private boolean sphereAttempted;
         private final Matrix glowMatrix = new Matrix();
         private android.graphics.PorterDuffColorFilter patternFilter;
 
@@ -240,6 +244,10 @@ public class ProfileGiftsView extends View implements NotificationCenter.Notific
             gradientPaint = b.gradientPaint;
             animatedFloat = b.animatedFloat;
             particles = b.particles;
+            if (color == b.color && edgeColor == b.edgeColor) {
+                sphere = b.sphere;
+                sphereAttempted = b.sphereAttempted;
+            }
             position = b.position;
             ox = b.ox;
             oy = b.oy;
@@ -252,6 +260,18 @@ public class ProfileGiftsView extends View implements NotificationCenter.Notific
 
         // glass bubble: see-through body that is tinted towards the edge, the gift pattern inside, rim and highlights
         private void drawBubble(Canvas canvas, float r, float alpha) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && canvas.isHardwareAccelerated()) {
+                final float glow = dp(10);
+                if (!sphereAttempted) {
+                    sphereAttempted = true;
+                    sphere = GiftBubbleShader.createPaint(color, edgeColor, r, glow);
+                }
+                if (sphere != null) {
+                    sphere.setAlpha((int) (0xFF * alpha));
+                    canvas.drawCircle(0, 0, r + glow, sphere);
+                    return;
+                }
+            }
             if (bubbleShader == null) {
                 bubbleShader = new RadialGradient(0, 0, r,
                         new int[]{Theme.multAlpha(color, 0.10f), Theme.multAlpha(color, 0.20f), Theme.multAlpha(edgeColor, 0.50f)},
@@ -328,24 +348,25 @@ public class ProfileGiftsView extends View implements NotificationCenter.Notific
                 float gradientAlpha
         ) {
             if (alpha <= 0.0f) return;
-            final float gsz = org.telegram.utils.settings.SharedSettings.buttergramLiveBubbles.get() ? dp(40) : dp(45);
+            final boolean live = org.telegram.utils.settings.SharedSettings.buttergramLiveBubbles.get();
+            final float gsz = live ? 2 * dp(21) : dp(45);
             bounds.set(cx - gsz / 2, cy - gsz / 2, cx + gsz / 2, cy + gsz / 2);
             canvas.save();
             canvas.translate(cx, cy);
             canvas.rotate(rotate);
             final float scale = ascale * bounce.getScale(0.1f);
             canvas.scale(scale, scale);
+            if (live) {
+                drawBubble(canvas, gsz * 0.5f, alpha);
+            }
             particles.process();
-            particles.draw(canvas, color, alpha);
-            if (gradientPaint != null && !org.telegram.utils.settings.SharedSettings.buttergramLiveBubbles.get()) {
+            particles.draw(canvas, live ? Theme.multAlpha(0xFFFFFFFF, 0.9f) : color, alpha);
+            if (gradientPaint != null && !live) {
                 gradientPaint.setAlpha((int) (0xFF * alpha * gradientAlpha));
                 canvas.drawRect(-gsz / 2.0f, -gsz / 2.0f, gsz / 2.0f, gsz / 2.0f, gradientPaint);
             }
-            if (org.telegram.utils.settings.SharedSettings.buttergramLiveBubbles.get()) {
-                drawBubble(canvas, gsz * 0.5f, alpha);
-            }
             if (emojiDrawable != null) {
-                final int sz = org.telegram.utils.settings.SharedSettings.buttergramLiveBubbles.get() ? dp(25) : dp(28);
+                final int sz = live ? dp(26) : dp(28);
                 emojiDrawable.setBounds(-sz / 2, -sz / 2, sz / 2, sz / 2);
                 emojiDrawable.setAlpha((int) (0xFF * alpha));
                 emojiDrawable.draw(canvas);
