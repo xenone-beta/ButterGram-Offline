@@ -34,6 +34,8 @@ import android.widget.Toast;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ButterGramOffline;
 import org.telegram.messenger.UserConfig;
+import org.telegram.messenger.utils.tlutils.AmountUtils;
+import org.telegram.ui.Stars.StarsIntroActivity;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.Theme;
@@ -422,12 +424,25 @@ public class CollectibleUsernameSheet {
 
     private static void offerDialog(Context context, Theme.ResourcesProvider rp, int account, String name, BottomSheet sheet) {
         final int[] hours = {48};
+        // Adapted from Telegram Android 13.4.6 BalanceCloud.setWalletBalance().
+        // Read the same account's local nanoGRAM balance as unameAction("offer").
+        final long nanos = Long.parseLong(ButterGramOffline.unameInfo(account, name)[7]);
+        final String amount = AmountUtils.Amount.fromNano(nanos, AmountUtils.Currency.TON)
+                .round(2).asFormatString(',');
+        final TextView balance = text(context, "", 14, Theme.getColor(Theme.key_dialogTextBlack, rp), false);
+        balance.setText(StarsIntroActivity.replaceStarsWithPlain(true, "Balance: ⭐️ " + amount, .85f));
+        balance.setContentDescription("Balance: " + amount + " GRAM");
+        balance.setPadding(dp(14), dp(7), dp(12), dp(7));
+        balance.setBackground(Theme.createRoundRectDrawable(dp(18), Theme.getColor(Theme.key_dialogBackground, rp)));
+        balance.setElevation(dp(2));
         final LinearLayout box = new LinearLayout(context);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(24), dp(8), dp(24), 0);
         final int tc = Theme.getColor(Theme.key_dialogTextBlack, rp);
         final EditText et = new EditText(context);
         et.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        box.addView(balance, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT,
+                Gravity.CENTER_HORIZONTAL, 0, 0, 0, 12));
         et.setHint("GRAM to offer");
         et.setTextColor(tc);
         box.addView(et, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
